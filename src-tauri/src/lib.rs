@@ -1,0 +1,853 @@
+//! Burl: a Git client with a commit graph. The interface (React, in `ui/`) runs
+//! in the system web view; everything it does goes through two commands here,
+//! `git` and `app`, which run the work off the main thread and answer with JSON.
+
+pub mod askpass;
+mod avatars;
+mod editors;
+pub mod git;
+mod github;
+#[cfg(feature = "harness")]
+mod harness;
+pub mod licence;
+mod menu;
+mod platform;
+mod pty;
+pub mod scan;
+mod settings;
+mod updates;
+mod watch;
+
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri_plugin_clipboard_manager::ClipboardExt;
+use tauri_plugin_dialog::DialogExt;
+
+pub struct AppState {
+    pub data_dir: PathBuf,
+    pub settings: Arc<settings::Settings>,
+    github: Arc<github::GitHub>,
+    avatars: Arc<avatars::Avatars>,
+    terms: Arc<pty::Terminals>,
+    watcher: watch::RepoWatcher,
+    askpass: Mutex<Option<askpass::Handle>>,
+    prompts: Mutex<HashMap<u64, Sender<Option<String>>>>,
+    prompt_seq: AtomicU64,
+    scans: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    pub licence: licence::Licensing,
+    theme_source: Mutex<String>,
+}
+
+type Res = Result<Value, Value>;
+
+fn err(message: impl Into<String>) -> Value {
+    json!({ "message": message.into() })
+}
+
+fn gerr(e: git::GitError) -> Value {
+    serde_json::to_value(e).unwrap_or_else(|_| err("git failed"))
+}
+
+// ---------------------------------------------------------------- arguments
+
+struct Args<'a>(&'a [Value]);
+
+impl<'a> Args<'a> {
+    fn v(&self, i: usize) -> &Value {
+        self.0.get(i).unwrap_or(&Value::Null)
+    }
+    fn s(&self, i: usize) -> Result<String, Value> {
+        self.v(i).as_str().map(String::from).ok_or_else(|| err(format!("Missing argument {i}")))
+    }
+    fn os(&self, i: usize) -> Option<String> {
+        self.v(i).as_str().filter(|s| !s.is_empty()).map(String::from)
+    }
+    fn b(&self, i: usize) -> bool {
+        self.v(i).as_bool().unwrap_or(false)
+    }
+    fn b_or(&self, i: usize, d: bool) -> bool {
+        self.v(i).as_bool().unwrap_or(d)
+    }
+    fn n(&self, i: usize, d: usize) -> usize {
+        self.v(i).as_u64().map(|x| x as usize).unwrap_or(d)
+    }
+    fn list(&self, i: usize) -> Vec<String> {
+        self.v(i).as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
+    }
+    fn root(&self) -> Result<PathBuf, Value> {
+        let r = self.s(0)?;
+        let p = PathBuf::from(&r);
+        if !p.is_absolute() || !p.is_dir() {
+            return Err(err("That repository folder no longer exists."));
+        }
+        Ok(p)
+    }
+}
+
+fn ok<T: serde::Serialize>(r: git::R<T>) -> Res {
+    r.map(|v| serde_json::to_value(v).unwrap_or(Value::Null)).map_err(gerr)
+}
+
+fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
+    app.get_webview_window("main")
+}
+
+fn emit(app: &AppHandle, event: &str, payload: Value) {
+    let _ = app.emit(event, payload);
+}
+
+// ---------------------------------------------------------------- git
+
+fn git_op(app: &AppHandle, st: &AppState, op: &str, a: Args) -> Res {
+    use git::{read, write};
+    let progress_app = app.clone();
+    let progress = move |line: &str| emit(&progress_app, "git:progress", json!(line));
+    let pr: Option<&dyn Fn(&str)> = Some(&progress);
+    let backups = st.data_dir.join("discard-backups");
+    match op {
+        "repoRoot" => ok(read::repo_root(&a.s(0)?)),
+        "snapshot" => {
+            let filter = read::GraphFilter::from_value(Some(a.v(2)));
+            ok(read::snapshot(&a.root()?, a.n(1, 1500), &filter))
+        }
+        "status" => ok(read::status_value(&a.root()?)),
+        "commitDetails" => ok(read::commit_details(&a.root()?, &a.s(1)?)),
+        "diff" => ok(read::diff(&a.root()?, a.v(1))),
+        "blobPair" => ok(read::blob_pair(&a.root()?, a.v(1))),
+        "stage" => ok(write::stage(&a.root()?, &a.list(1))),
+        "unstage" => ok(write::unstage(&a.root()?, &a.list(1))),
+        "discard" => ok(write::discard(&a.root()?, a.v(1).as_array().map(|v| v.as_slice()).unwrap_or(&[]), Some(&backups))),
+        "discardAll" => ok(write::discard_all(&a.root()?, Some(&backups))),
+        "restoreBackup" => ok(write::restore_backup(&a.root()?, &backups, &a.s(1)?)),
+        "applyPatch" => {
+            let o = a.v(2);
+            ok(write::apply_patch(&a.root()?, &a.s(1)?, o["cached"].as_bool().unwrap_or(false), o["reverse"].as_bool().unwrap_or(false)))
+        }
+        "commit" => ok(write::commit(&a.root()?, &a.s(1)?, a.v(2))),
+        "lastMessage" => ok(write::last_message(&a.root()?)),
+        "setIdentity" => ok(write::set_identity(&a.s(0)?, &a.s(1)?)),
+        "getConfig" => {
+            let root = a.os(0).map(PathBuf::from);
+            ok(read::get_config(root.as_deref(), &a.list(1)))
+        }
+        "setConfig" => {
+            let root = a.os(0).map(PathBuf::from);
+            ok(write::set_config(root.as_deref(), &a.s(1)?, &a.s(2)?, a.v(3).as_str()))
+        }
+        "checkout" => ok(write::checkout(&a.root()?, &a.s(1)?)),
+        "checkoutRemote" => ok(write::checkout_remote(&a.root()?, &a.s(1)?, &a.s(2)?)),
+        "createBranch" => ok(write::create_branch(&a.root()?, &a.s(1)?, a.os(2).as_deref(), a.b_or(3, true))),
+        "deleteBranch" => ok(write::delete_branch(&a.root()?, &a.s(1)?, a.b(2))),
+        "renameBranch" => ok(write::rename_branch(&a.root()?, &a.s(1)?, &a.s(2)?)),
+        "restoreBranch" => ok(write::restore_branch(&a.root()?, &a.s(1)?, &a.s(2)?)),
+        "deleteRemoteBranch" => ok(write::delete_remote_branch(&a.root()?, &a.s(1)?, &a.s(2)?, pr)),
+        "isAncestor" => ok(write::is_ancestor(&a.root()?, &a.s(1)?, &a.s(2)?)),
+        "fastForward" => ok(write::fast_forward(&a.root()?, &a.s(1)?, &a.s(2)?)),
+        "merge" => ok(write::merge(&a.root()?, &a.s(1)?, a.v(2))),
+        "rebase" => ok(write::rebase(&a.root()?, &a.s(1)?, a.os(2).as_deref())),
+        "cherryPick" => ok(write::cherry_pick(&a.root()?, &a.s(1)?, a.b(2), a.v(3))),
+        "revert" => ok(write::revert(&a.root()?, &a.s(1)?, a.b(2))),
+        "cherryPickMany" => ok(write::cherry_pick_many(&a.root()?, &a.list(1))),
+        "revertMany" => ok(write::revert_many(&a.root()?, &a.list(1))),
+        "compareFiles" => ok(write::compare_files(&a.root()?, &a.s(1)?, a.os(2).as_deref())),
+        "amendMessage" => ok(write::amend_message(&a.root()?, &a.s(1)?)),
+        "rewriteHistory" => ok(write::rewrite_history(&a.root()?, a.v(1))),
+        "setUpstream" => ok(write::set_upstream(&a.root()?, &a.s(1)?, &a.s(2)?)),
+        "reset" => ok(write::reset(&a.root()?, &a.s(1)?, &a.os(2).unwrap_or_else(|| "mixed".into()))),
+        "abortOperation" => ok(write::abort_operation(&a.root()?)),
+        "continueOperation" => ok(write::continue_operation(&a.root()?)),
+        "skipRebaseCommit" => ok(write::skip_rebase_commit(&a.root()?)),
+        "resolveConflict" => ok(write::resolve_conflict(&a.root()?, &a.s(1)?, a.v(2).as_str())),
+        "saveResolution" => ok(write::save_resolution(&a.root()?, &a.s(1)?, &a.s(2)?, a.b_or(3, true))),
+        "conflictFile" => ok(read::conflict_file(&a.root()?, &a.s(1)?)),
+        "restoreFile" => ok(write::restore_file(&a.root()?, &a.s(1)?, &a.s(2)?, Some(&backups))),
+        "stashSave" => ok(write::stash_save(&a.root()?, a.v(1).as_str(), a.v(2))),
+        "stashPop" => ok(write::stash_pop(&a.root()?, &a.os(1).unwrap_or_else(|| "stash@{0}".into()))),
+        "stashApply" => ok(write::stash_apply(&a.root()?, &a.os(1).unwrap_or_else(|| "stash@{0}".into()))),
+        "stashDrop" => ok(write::stash_drop(&a.root()?, &a.s(1)?)),
+        "stashStore" => ok(write::stash_store(&a.root()?, &a.s(1)?, &a.os(2).unwrap_or_else(|| "Restored stash".into()))),
+        "createTag" => ok(write::create_tag(&a.root()?, &a.s(1)?, &a.s(2)?, a.v(3).as_str())),
+        "deleteTag" => ok(write::delete_tag(&a.root()?, &a.s(1)?)),
+        "pushTag" => ok(write::push_tag(&a.root()?, &a.s(1)?, &a.s(2)?, pr)),
+        "pushAllTags" => ok(write::push_all_tags(&a.root()?, &a.s(1)?, pr)),
+        "deleteRemoteTag" => ok(write::delete_remote_tag(&a.root()?, &a.s(1)?, &a.s(2)?, pr)),
+        "fetch" => {
+            let bg = a.v(1)["background"].as_bool().unwrap_or(false);
+            ok(write::fetch(&a.root()?, if bg { None } else { pr }, bg))
+        }
+        "pull" => {
+            let bg = a.v(2)["background"].as_bool().unwrap_or(false);
+            ok(write::pull(&a.root()?, &a.os(1).unwrap_or_else(|| "ff".into()), if bg { None } else { pr }, bg))
+        }
+        "push" => ok(write::push(&a.root()?, a.v(1), pr)),
+        "summaries" => Ok(json!(read::summaries(a.list(0)))),
+        "checkoutPullRequest" => {
+            let o = a.v(1);
+            ok(write::checkout_pull_request(&a.root()?, o["number"].as_i64().unwrap_or(0), o["branch"].as_str().unwrap_or(""), o["slug"].as_str().unwrap_or("")))
+        }
+        "addRemote" => ok(write::add_remote(&a.root()?, &a.s(1)?, &a.s(2)?)),
+        "removeRemote" => ok(write::remove_remote(&a.root()?, &a.s(1)?)),
+        "renameRemote" => ok(write::rename_remote(&a.root()?, &a.s(1)?, &a.s(2)?)),
+        "setRemoteUrl" => ok(write::set_remote_url(&a.root()?, &a.s(1)?, &a.s(2)?)),
+        "remoteUrl" => ok(write::remote_url(&a.root()?, &a.s(1)?)),
+        "clone" => ok(write::clone(&a.s(0)?, &a.s(1)?, a.v(2)["recurse"].as_bool().unwrap_or(true), pr)),
+        "init" => ok(write::init(&a.s(0)?)),
+        "addToGitignore" => ok(write::add_to_gitignore(&a.root()?, &a.s(1)?, a.b(2))),
+        "fileHistory" => ok(read::file_history(&a.root()?, &a.s(1)?, a.n(2, 500))),
+        "blame" => ok(read::blame(&a.root()?, &a.s(1)?, a.os(2).as_deref())),
+        "reflog" => ok(read::reflog(&a.root()?, a.n(1, 300))),
+        "searchCommits" => ok(read::search_commits(&a.root()?, a.v(1))),
+        "treeFiles" => ok(read::tree_files(&a.root()?, &a.s(1)?)),
+        "fileAt" => ok(read::file_at(&a.root()?, &a.s(1)?, &a.s(2)?)),
+        "worktrees" => ok(read::worktrees(&a.root()?, true)),
+        "worktreeAdd" => ok(write::worktree_add(&a.root()?, &a.s(1)?, &a.s(2)?, a.b(3), a.os(4).as_deref())),
+        "worktreeRemove" => ok(write::worktree_remove(&a.root()?, &a.s(1)?, a.b(2))),
+        "submoduleUpdate" => ok(write::submodule_update(&a.root()?, a.os(1).as_deref(), a.v(2), pr)),
+        "submoduleSync" => ok(write::submodule_sync(&a.root()?)),
+        "lfsPull" => ok(write::lfs_pull(&a.root()?, pr)),
+        "lfsTrack" => ok(write::lfs_track(&a.root()?, &a.s(1)?, false)),
+        "lfsUntrack" => ok(write::lfs_track(&a.root()?, &a.s(1)?, true)),
+        "lfsInstall" => ok(write::lfs_install(&a.root()?)),
+        "lfsFiles" => ok(read::lfs_files(&a.root()?)),
+        "applyPatchFile" => ok(write::apply_patch_file(&a.root()?, &a.s(1)?)),
+        "bisectStart" => ok(write::bisect_start(&a.root()?, &a.s(1)?, &a.s(2)?)),
+        "bisectMark" => ok(write::bisect_mark(&a.root()?, &a.s(1)?, a.os(2).as_deref())),
+        "bisectReset" => ok(write::bisect_reset(&a.root()?)),
+        "conflictLabels" => ok(read::conflict_labels(&a.root()?)),
+        _ => Err(err(format!("Unknown git operation: {op}"))),
+    }
+}
+
+#[tauri::command]
+async fn git_call(app: AppHandle, op: String, args: Vec<Value>) -> Res {
+    tauri::async_runtime::spawn_blocking(move || {
+        let st = app.state::<AppState>();
+        git_op(&app, &st, &op, Args(&args))
+    })
+    .await
+    .map_err(|e| err(e.to_string()))?
+}
+
+// ---------------------------------------------------------------- app
+
+fn chosen_editor(st: &AppState) -> Option<Value> {
+    let s = st.settings.get();
+    let editor = s["editor"].as_str().unwrap_or("default");
+    if editor == "custom" {
+        let c = s["editorCustom"].clone();
+        if c["path"].as_str().map(|p| Path::new(p).exists()).unwrap_or(false) {
+            return Some(c);
+        }
+        return None;
+    }
+    if editor == "default" {
+        return None;
+    }
+    editors::detect(&st.data_dir).into_iter().find(|e| e["id"].as_str() == Some(editor))
+}
+
+fn in_repo(root: &str, rel: Option<String>) -> Result<String, Value> {
+    match rel {
+        Some(r) => git::safe_join(Path::new(root), &r).map(|p| p.to_string_lossy().to_string()).map_err(gerr),
+        None => Ok(root.to_string()),
+    }
+}
+
+fn parse_hex(c: &str) -> Option<tauri::window::Color> {
+    let h = c.trim_start_matches('#');
+    if h.len() != 6 {
+        return None;
+    }
+    let v = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+    Some(tauri::window::Color(v(0)?, v(2)?, v(4)?, 255))
+}
+
+fn app_op(app: &AppHandle, st: &AppState, op: &str, a: Args) -> Res {
+    let win = main_window(app);
+    match op {
+        "getSettings" => Ok(st.settings.get()),
+        "updateSettings" => Ok(st.settings.update(a.v(0))),
+        "addRecent" => Ok(st.settings.add_recent(&a.s(0)?)),
+        "removeRecent" => {
+            let p = a.s(0)?;
+            let recent: Vec<Value> = st.settings.value("recent").as_array().cloned().unwrap_or_default().into_iter().filter(|r| r["path"].as_str() != Some(&p)).collect();
+            Ok(st.settings.update(&json!({ "recent": recent })))
+        }
+        "homeDir" => Ok(json!(dirs::home_dir().map(|h| h.to_string_lossy().to_string()))),
+        "appInfo" => Ok(json!({ "version": app.package_info().version.to_string(), "debug": cfg!(debug_assertions), "dataDir": st.data_dir })),
+        "pickFolder" => {
+            let o = a.v(0);
+            let mut d = app.dialog().file().set_title(o["title"].as_str().unwrap_or("Choose a folder"));
+            let start = o["defaultPath"].as_str().map(PathBuf::from).or_else(dirs::home_dir);
+            if let Some(s) = start {
+                d = d.set_directory(s);
+            }
+            if let Some(w) = &win {
+                d = d.set_parent(w);
+            }
+            Ok(json!(d.blocking_pick_folder().and_then(|p| p.into_path().ok()).map(|p| p.to_string_lossy().to_string())))
+        }
+        "pickFile" => {
+            let o = a.v(0);
+            let mut d = app.dialog().file().set_title(o["title"].as_str().unwrap_or("Choose a file"));
+            if let Some(exts) = o["extensions"].as_array() {
+                let e: Vec<&str> = exts.iter().filter_map(|x| x.as_str()).collect();
+                d = d.add_filter(o["filterName"].as_str().unwrap_or("Files"), &e);
+            }
+            if let Some(s) = o["defaultPath"].as_str() {
+                d = d.set_directory(s);
+            }
+            if let Some(w) = &win {
+                d = d.set_parent(w);
+            }
+            Ok(json!(d.blocking_pick_file().and_then(|p| p.into_path().ok()).map(|p| p.to_string_lossy().to_string())))
+        }
+        "watch" => {
+            st.watcher.watch(&a.s(0)?);
+            Ok(Value::Null)
+        }
+        "unwatch" => {
+            st.watcher.unwatch();
+            Ok(Value::Null)
+        }
+        "openTerminal" => {
+            editors::open_terminal(&a.s(0)?);
+            Ok(Value::Null)
+        }
+        "reveal" => {
+            let root = a.s(0)?;
+            match a.os(1) {
+                Some(rel) => editors::reveal(&in_repo(&root, Some(rel))?),
+                None => editors::open_default(&root),
+            }
+            Ok(Value::Null)
+        }
+        "openFile" => {
+            let target = in_repo(&a.s(0)?, a.os(1))?;
+            match chosen_editor(st) {
+                Some(e) => editors::open_with(e["path"].as_str().unwrap_or(""), &target),
+                None => editors::open_default(&target),
+            }
+            Ok(Value::Null)
+        }
+        "openInEditor" => {
+            let target = a.s(0)?;
+            if let Some(id) = a.os(1) {
+                let e = if id == "custom" { Some(st.settings.value("editorCustom")) } else { editors::detect(&st.data_dir).into_iter().find(|e| e["id"].as_str() == Some(&id)) };
+                if let Some(e) = e.filter(|e| e["path"].is_string()) {
+                    editors::open_with(e["path"].as_str().unwrap(), &target);
+                    return Ok(json!("ok"));
+                }
+            }
+            match chosen_editor(st) {
+                Some(e) => {
+                    editors::open_with(e["path"].as_str().unwrap_or(""), &target);
+                    Ok(json!("ok"))
+                }
+                None => Ok(json!("choose")),
+            }
+        }
+        "editors" => Ok(json!(editors::detect(&st.data_dir))),
+        "chosenEditor" => Ok(chosen_editor(st).unwrap_or(Value::Null)),
+        "chooseEditorApp" => {
+            let mut d = app.dialog().file().set_title("Choose an editor or IDE").set_directory("/Applications").add_filter("Applications", &["app"]);
+            if let Some(w) = &win {
+                d = d.set_parent(w);
+            }
+            let Some(p) = d.blocking_pick_file().and_then(|p| p.into_path().ok()) else { return Ok(Value::Null) };
+            let path = p.to_string_lossy().to_string();
+            let name = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            let short = if name.chars().count() > 12 { format!("{}…", name.chars().take(11).collect::<String>()) } else { name.clone() };
+            let custom = json!({ "id": "custom", "name": name, "short": short, "path": path, "icon": editors::app_icon(&path, &st.data_dir) });
+            st.settings.update(&json!({ "editor": "custom", "editorCustom": custom }));
+            Ok(custom)
+        }
+        "githubStatus" => Ok(st.github.status()),
+        "githubGhAccount" => Ok(st.github.gh_account()),
+        "githubSignInToken" => st.github.sign_in_with_token(&a.s(0)?).map_err(err),
+        "githubSignInGh" => st.github.sign_in_with_gh().map_err(err),
+        "githubSignOut" => Ok(st.github.sign_out()),
+        "githubSetUseForGit" => Ok(st.github.set_use_for_git(a.b(0))),
+        "githubLaunchpad" => st.github.launchpad().map_err(err),
+        "scanRepos" => {
+            let id = a.s(0)?;
+            let dir = a.s(1)?;
+            let p = Path::new(&dir);
+            if !p.is_absolute() || !p.is_dir() {
+                return Err(err("That folder doesn’t exist."));
+            }
+            let o = a.v(2);
+            let depth = if o["depth"].as_str() == Some("all") { usize::MAX } else { o["depth"].as_u64().or_else(|| o["depth"].as_str().and_then(|s| s.parse().ok())).unwrap_or(0) as usize };
+            let flag = Arc::new(AtomicBool::new(false));
+            st.scans.lock().unwrap().insert(id.clone(), flag.clone());
+            let opts = scan::ScanOpts { max_depth: depth, skip_hidden: o["skipHidden"].as_bool() != Some(false), nested: o["nested"].as_bool().unwrap_or(false) };
+            let app2 = app.clone();
+            let id2 = id.clone();
+            let r = scan::scan(p, &opts, &|| flag.load(Ordering::SeqCst), &|mut v| {
+                v["id"] = json!(id2);
+                emit(&app2, "scan:progress", v);
+            });
+            st.scans.lock().unwrap().remove(&id);
+            Ok(r)
+        }
+        "cancelScan" => {
+            if let Some(f) = st.scans.lock().unwrap().get(&a.s(0)?) {
+                f.store(true, Ordering::SeqCst);
+            }
+            Ok(Value::Null)
+        }
+        "isRepo" => Ok(json!(git::read::repo_root(&a.s(0)?).is_ok())),
+        "openExternal" => {
+            let url = a.s(0)?;
+            if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:") {
+                editors::open_default(&url);
+            }
+            Ok(Value::Null)
+        }
+        "copy" => {
+            app.clipboard().write_text(a.s(0).unwrap_or_default()).map_err(|e| err(e.to_string()))?;
+            Ok(Value::Null)
+        }
+        "readClipboard" => Ok(json!(app.clipboard().read_text().ok())),
+        "savePatch" => {
+            let root = a.root()?;
+            let content = git::write::format_patch(&root, &a.list(1)).map_err(gerr)?;
+            let name: String = a.os(2).unwrap_or_else(|| "changes".into()).chars().map(|c| if c.is_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '-' }).take(60).collect();
+            let mut d = app.dialog().file().set_title("Save patch").set_file_name(format!("{name}.patch")).add_filter("Patch", &["patch", "diff"]);
+            if let Some(desk) = dirs::desktop_dir() {
+                d = d.set_directory(desk);
+            }
+            if let Some(w) = &win {
+                d = d.set_parent(w);
+            }
+            let Some(p) = d.blocking_save_file().and_then(|p| p.into_path().ok()) else { return Ok(Value::Null) };
+            std::fs::write(&p, content).map_err(|e| err(e.to_string()))?;
+            Ok(json!(p.to_string_lossy()))
+        }
+        "avatars" => {
+            if st.settings.value("avatars").as_bool() == Some(false) {
+                return Ok(json!({}));
+            }
+            Ok(st.avatars.get(&a.s(0)?, &a.list(1)))
+        }
+        "setTitle" => {
+            if let Some(w) = &win {
+                let _ = w.set_title(&a.os(0).unwrap_or_else(|| "Burl".into()));
+            }
+            Ok(Value::Null)
+        }
+        "setAppearance" => {
+            let o = a.v(0);
+            let mut dark = true;
+            if let Some(w) = &win {
+                if let Some(src) = o["source"].as_str() {
+                    let theme = match src {
+                        "dark" => Some(tauri::Theme::Dark),
+                        "light" => Some(tauri::Theme::Light),
+                        _ => None,
+                    };
+                    *st.theme_source.lock().unwrap() = src.to_string();
+                    let _ = w.set_theme(theme);
+                }
+                if let Some(c) = o["bg"].as_str().and_then(parse_hex) {
+                    let _ = w.set_background_color(Some(c));
+                }
+                dark = system_dark(w, st);
+            }
+            let mut patch = serde_json::Map::new();
+            if let Some(bg) = o["bg"].as_str() {
+                patch.insert("windowBg".into(), json!(bg));
+            }
+            if let Some(src) = o["source"].as_str() {
+                patch.insert("themeSource".into(), json!(src));
+            }
+            if !patch.is_empty() {
+                st.settings.update(&Value::Object(patch));
+            }
+            Ok(json!({ "systemDark": dark }))
+        }
+        "setZoom" => {
+            let f = a.v(0).as_f64().unwrap_or(1.0).clamp(0.8, 1.4);
+            if let Some(w) = &win {
+                let _ = w.set_zoom(f);
+            }
+            Ok(Value::Null)
+        }
+        "windowState" => Ok(match &win {
+            Some(w) => json!({ "focused": w.is_focused().unwrap_or(true), "fullscreen": w.is_fullscreen().unwrap_or(false) }),
+            None => json!({ "focused": true, "fullscreen": false }),
+        }),
+        "windowAction" => {
+            if let Some(w) = &win {
+                match a.s(0)?.as_str() {
+                    "close" => {
+                        let _ = w.close();
+                    }
+                    "minimize" => {
+                        let _ = w.minimize();
+                    }
+                    "fullscreen" => {
+                        let _ = w.set_fullscreen(!w.is_fullscreen().unwrap_or(false));
+                    }
+                    "zoom" => {
+                        if w.is_maximized().unwrap_or(false) {
+                            let _ = w.unmaximize();
+                        } else {
+                            let _ = w.maximize();
+                        }
+                    }
+                    "drag" => {
+                        let _ = w.start_dragging();
+                    }
+                    "devtools" => {
+                        #[cfg(debug_assertions)]
+                        w.open_devtools();
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Value::Null)
+        }
+        "licence" => Ok(st.licence.status()),
+        "activateLicence" => {
+            let v = st.licence.activate(&a.s(0)?).map_err(err)?;
+            emit(app, "licence:changed", v.clone());
+            Ok(v)
+        }
+        "deactivateLicence" => {
+            let v = st.licence.deactivate();
+            emit(app, "licence:changed", v.clone());
+            Ok(v)
+        }
+        "checkForUpdates" => updates::check(app, a.b(0)).map_err(err),
+        "installUpdate" => updates::install(app).map_err(err),
+        _ => Err(err(format!("Unknown app operation: {op}"))),
+    }
+}
+
+/// Whether macOS itself is in Dark Mode (not the window's chosen look).
+fn system_dark(w: &WebviewWindow, st: &AppState) -> bool {
+    if st.theme_source.lock().unwrap().as_str() == "system" {
+        return w.theme().map(|t| t == tauri::Theme::Dark).unwrap_or(true);
+    }
+    std::process::Command::new("defaults").args(["read", "-g", "AppleInterfaceStyle"]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim() == "Dark").unwrap_or(true)
+}
+
+#[tauri::command]
+async fn app_call(app: AppHandle, op: String, args: Vec<Value>) -> Res {
+    tauri::async_runtime::spawn_blocking(move || {
+        let st = app.state::<AppState>();
+        app_op(&app, &st, &op, Args(&args))
+    })
+    .await
+    .map_err(|e| err(e.to_string()))?
+}
+
+// ---------------------------------------------------------------- terminal & prompts
+
+#[tauri::command]
+fn term_call(app: AppHandle, op: String, args: Vec<Value>) -> Res {
+    let st = app.state::<AppState>();
+    let a = Args(&args);
+    match op.as_str() {
+        "create" => st.terms.create(&a.os(0).unwrap_or_default(), a.n(1, 80) as u16, a.n(2, 24) as u16).map_err(err),
+        "kill" => {
+            st.terms.kill(&a.s(0)?);
+            Ok(Value::Null)
+        }
+        "titles" => Ok(st.terms.titles(&a.list(0))),
+        _ => Err(err(format!("Unknown terminal operation {op}"))),
+    }
+}
+
+#[tauri::command]
+fn term_write(app: AppHandle, id: String, data: String) {
+    app.state::<AppState>().terms.write(&id, &data);
+}
+
+#[tauri::command]
+fn term_resize(app: AppHandle, id: String, cols: u16, rows: u16) {
+    app.state::<AppState>().terms.resize(&id, cols, rows);
+}
+
+#[tauri::command]
+fn askpass_reply(app: AppHandle, id: u64, value: Option<String>) {
+    if let Some(tx) = app.state::<AppState>().prompts.lock().unwrap().remove(&id) {
+        let _ = tx.send(value);
+    }
+}
+
+fn ask_user(app: &AppHandle, prompt: String) -> Option<String> {
+    let st = app.state::<AppState>();
+    let id = st.prompt_seq.fetch_add(1, Ordering::SeqCst) + 1;
+    let (tx, rx) = channel();
+    st.prompts.lock().unwrap().insert(id, tx);
+    emit(app, "askpass:request", json!({ "id": id, "prompt": prompt }));
+    if let Some(w) = main_window(app) {
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+    let r = rx.recv_timeout(Duration::from_secs(600)).ok().flatten();
+    st.prompts.lock().unwrap().remove(&id);
+    r
+}
+
+// ---------------------------------------------------------------- activation links
+
+fn handle_url(app: &AppHandle, url: &str) {
+    let Some(key) = licence::key_from_url(url) else { return };
+    let st = app.state::<AppState>();
+    if let Some(w) = main_window(app) {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+    match st.licence.activate(&key) {
+        Ok(v) => {
+            emit(app, "licence:changed", v);
+            emit(app, "menu", json!("prefs-licence"));
+        }
+        Err(message) => emit(app, "licence:link-error", json!({ "message": message })),
+    }
+}
+
+// ---------------------------------------------------------------- window
+
+fn save_bounds(w: &WebviewWindow, st: &AppState) {
+    if w.is_fullscreen().unwrap_or(false) || w.is_maximized().unwrap_or(false) || w.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let scale = w.scale_factor().unwrap_or(1.0);
+    if let (Ok(pos), Ok(size)) = (w.outer_position(), w.inner_size()) {
+        let p = pos.to_logical::<f64>(scale);
+        let s = size.to_logical::<f64>(scale);
+        st.settings.update(&json!({ "bounds": { "x": p.x, "y": p.y, "width": s.width, "height": s.height } }));
+    }
+}
+
+fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+    let st = app.state::<AppState>();
+    let b = st.settings.value("bounds");
+    let bg = st.settings.value("windowBg").as_str().and_then(parse_hex).unwrap_or(tauri::window::Color(21, 23, 28, 255));
+    let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+        .title("Burl")
+        .inner_size(b["width"].as_f64().unwrap_or(1440.0).max(960.0), b["height"].as_f64().unwrap_or(900.0).max(600.0))
+        .min_inner_size(960.0, 600.0)
+        .background_color(bg)
+        .visible(false);
+    if let (Some(x), Some(y)) = (b["x"].as_f64(), b["y"].as_f64()) {
+        builder = builder.position(x, y);
+    } else {
+        builder = builder.center();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
+    }
+    let theme = match st.settings.value("themeSource").as_str() {
+        Some("light") => Some(tauri::Theme::Light),
+        Some("system") => None,
+        _ => Some(tauri::Theme::Dark),
+    };
+    *st.theme_source.lock().unwrap() = st.settings.value("themeSource").as_str().unwrap_or("dark").to_string();
+    builder = builder.theme(theme);
+    let w = builder.build()?;
+    platform::hide_traffic_lights(&w);
+    let zoom = st.settings.value("uiZoom").as_f64().unwrap_or(1.0);
+    if (zoom - 1.0).abs() > 0.01 {
+        let _ = w.set_zoom(zoom);
+    }
+    let _ = w.show();
+    let w2 = w.clone();
+    let app2 = app.clone();
+    let last_fs = Arc::new(AtomicBool::new(false));
+    w.on_window_event(move |ev| {
+        let st = app2.state::<AppState>();
+        let state = |w: &WebviewWindow| json!({ "focused": w.is_focused().unwrap_or(true), "fullscreen": w.is_fullscreen().unwrap_or(false) });
+        match ev {
+            tauri::WindowEvent::Focused(f) => {
+                if *f {
+                    emit(&app2, "window:focus", Value::Null);
+                }
+                emit(&app2, "window:state", state(&w2));
+                platform::hide_traffic_lights(&w2);
+            }
+            tauri::WindowEvent::Resized(_) => {
+                let fs = w2.is_fullscreen().unwrap_or(false);
+                if last_fs.swap(fs, Ordering::SeqCst) != fs {
+                    emit(&app2, "window:state", state(&w2));
+                    platform::hide_traffic_lights(&w2);
+                }
+            }
+            tauri::WindowEvent::ThemeChanged(t) => {
+                if st.theme_source.lock().unwrap().as_str() == "system" {
+                    emit(&app2, "appearance:changed", json!({ "systemDark": *t == tauri::Theme::Dark }));
+                }
+            }
+            tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
+                emit(&app2, "drop:paths", json!(paths.iter().map(|p| p.to_string_lossy().to_string()).collect::<Vec<_>>()));
+            }
+            tauri::WindowEvent::CloseRequested { .. } => save_bounds(&w2, &st),
+            tauri::WindowEvent::Destroyed => {
+                st.watcher.unwatch();
+                st.terms.kill_all();
+                for (_, tx) in st.prompts.lock().unwrap().drain() {
+                    let _ = tx.send(None);
+                }
+            }
+            _ => {}
+        }
+    });
+    Ok(w)
+}
+
+// ---------------------------------------------------------------- start
+
+pub fn run() {
+    let data_dir = settings::data_dir();
+    let settings = Arc::new(settings::Settings::load(&data_dir));
+    let mut builder = tauri::Builder::default();
+    // One Burl at a time, except copies with their own data folder (tests, the harness).
+    if std::env::var("BURL_DATA_DIR").is_err() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(w) = main_window(app) {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }));
+    }
+    let builder = builder
+        .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_updater::Builder::new().build());
+    let builder = builder.invoke_handler(tauri::generate_handler![git_call, app_call, term_call, term_write, term_resize, askpass_reply, harness_result]);
+    let app = builder
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            let h1 = handle.clone();
+            let h2 = handle.clone();
+            let h3 = handle.clone();
+            let gh = Arc::new(github::GitHub::new(
+                settings.clone(),
+                Box::new(move || {
+                    if let Some(st) = h1.try_state::<AppState>() {
+                        st.avatars.reset_account();
+                    }
+                    emit(&h1, "github:changed", Value::Null);
+                }),
+            ));
+            let gh2 = gh.clone();
+            let s2 = settings.clone();
+            let avatars = avatars::Avatars::new(
+                &data_dir,
+                Arc::new(move |payload| emit(&h2, "avatars:update", payload)),
+                Arc::new(move || gh2.token()),
+                Arc::new(move || s2.value("gravatar").as_bool() != Some(false)),
+            );
+            let terms = Arc::new(pty::Terminals::new(Arc::new(move |ev: &str, payload: Value| emit(&h3, ev, payload))));
+            let h4 = handle.clone();
+            let watcher = watch::RepoWatcher::new(Arc::new(move || emit(&h4, "repo:changed", Value::Null)));
+            app.manage(AppState {
+                data_dir: data_dir.clone(),
+                settings: settings.clone(),
+                github: gh.clone(),
+                avatars,
+                terms,
+                watcher,
+                askpass: Mutex::new(None),
+                prompts: Mutex::new(HashMap::new()),
+                prompt_seq: AtomicU64::new(0),
+                scans: Mutex::new(HashMap::new()),
+                licence: licence::Licensing::open(&data_dir),
+                theme_source: Mutex::new("dark".into()),
+            });
+            let h5 = handle.clone();
+            let gh3 = gh.clone();
+            match askpass::setup(&data_dir, move |prompt, mode| {
+                if let Some(v) = gh3.answer_git_prompt(&prompt) {
+                    return Some(v);
+                }
+                if mode == "background" {
+                    return None;
+                }
+                ask_user(&h5, prompt)
+            }) {
+                Ok(h) => {
+                    git::set_extra_env(h.env.clone());
+                    *app.state::<AppState>().askpass.lock().unwrap() = Some(h);
+                }
+                Err(e) => eprintln!("askpass relay unavailable: {e}"),
+            }
+            app.set_menu(menu::build(&handle)?)?;
+            app.on_menu_event(|app, event| {
+                let id = event.id().0.as_str();
+                if id == "devtools" {
+                    #[cfg(debug_assertions)]
+                    if let Some(w) = main_window(app) {
+                        w.open_devtools();
+                    }
+                    return;
+                }
+                emit(app, "menu", json!(id));
+            });
+            create_window(&handle)?;
+            {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                let h6 = handle.clone();
+                app.deep_link().on_open_url(move |event| {
+                    for url in event.urls() {
+                        handle_url(&h6, url.as_str());
+                    }
+                });
+                if let Ok(Some(urls)) = app.deep_link().get_current() {
+                    let h7 = handle.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(1500));
+                        for u in urls {
+                            handle_url(&h7, u.as_str());
+                        }
+                    });
+                }
+            }
+            #[cfg(feature = "harness")]
+            harness::start(handle.clone());
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building Burl");
+    app.run(|handle, event| match event {
+        tauri::RunEvent::Reopen { .. } => {
+            if main_window(handle).is_none() {
+                let _ = create_window(handle);
+            }
+        }
+        tauri::RunEvent::Exit => {
+            if let Some(st) = handle.try_state::<AppState>() {
+                st.terms.kill_all();
+                st.avatars.save();
+                if let Some(h) = st.askpass.lock().unwrap().as_ref() {
+                    h.cleanup();
+                }
+            }
+        }
+        _ => {}
+    });
+}
+
+#[cfg(feature = "harness")]
+#[tauri::command]
+fn harness_result(id: u64, payload: Value) {
+    harness::result(id, payload);
+}
+
+#[cfg(not(feature = "harness"))]
+#[tauri::command]
+fn harness_result(_id: u64, _payload: Value) {}

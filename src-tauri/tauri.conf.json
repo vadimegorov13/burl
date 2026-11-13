@@ -1,0 +1,44 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Burl",
+  "version": "1.0.0",
+  "identifier": "com.macutilities.Burl",
+  "build": {
+    "frontendDist": "../dist/ui",
+    "beforeBuildCommand": "node build.mjs",
+    "beforeDevCommand": "node build.mjs --dev"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://avatars.githubusercontent.com; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app", "dmg"],
+    "category": "DeveloperTool",
+    "shortDescription": "A Git client with a commit graph",
+    "longDescription": "Burl is a fast Git client for the Mac: a colourful commit graph, staging by line, conflicts, history, blame and more. It uses your own git. No account needed.",
+    "copyright": "© 2026 Vadim Egorov. Part of the Mac Utilities Suite.",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.png"],
+    "createUpdaterArtifacts": true,
+    "macOS": {
+      "minimumSystemVersion": "13.0",
+      "signingIdentity": "-",
+      "dmg": {
+        "windowSize": { "width": 600, "height": 380 },
+        "appPosition": { "x": 160, "y": 180 },
+        "applicationFolderPosition": { "x": 440, "y": 180 }
+      }
+    }
+  },
+  "plugins": {
+    "deep-link": { "desktop": { "schemes": ["burl"] } },
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDhFMzA3MkM3Qzk3NDFBRkQKUldUOUduVEp4M0l3am5ORWt1Y3NzZjNqV29uM29scWNZa0RqaEI2Q3lFNVR4N3A4RzZuMDNHMkgK",
+      "endpoints": ["https://raw.githubusercontent.com/vadimegorov13/burl-site/main/updates/latest.json"]
+    }
+  }
+}

@@ -1,0 +1,727 @@
+//! The git layer against real repositories made in a temporary folder.
+//! Ported from the Electron version's tests, plus the features added since.
+
+use burl_lib::git::{read, write};
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn sh(cwd: &Path, args: &[&str]) -> String {
+    let o = Command::new("git").args(args).current_dir(cwd).env("GIT_EDITOR", "true").output().unwrap();
+    assert!(o.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+fn write_file(root: &Path, rel: &str, text: &str) {
+    let p = root.join(rel);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, text).unwrap();
+}
+
+fn read_file(root: &Path, rel: &str) -> String {
+    fs::read_to_string(root.join(rel)).unwrap()
+}
+
+struct Tmp(PathBuf);
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn tmp() -> Tmp {
+    let d = tempfile::Builder::new().prefix("burl-test-").tempdir().unwrap().keep();
+    Tmp(fs::canonicalize(d).unwrap())
+}
+
+fn make_repo(base: &Path, name: &str) -> PathBuf {
+    let dir = base.join(name);
+    fs::create_dir_all(&dir).unwrap();
+    sh(&dir, &["init", "-q", "-b", "main"]);
+    sh(&dir, &["config", "user.name", "Test User"]);
+    sh(&dir, &["config", "user.email", "test@example.com"]);
+    sh(&dir, &["config", "commit.gpgsign", "false"]);
+    fs::canonicalize(dir).unwrap()
+}
+
+fn snap(root: &Path) -> Value {
+    read::snapshot(root, 1500, &read::GraphFilter::default()).unwrap()
+}
+
+fn paths(list: &Value) -> Vec<String> {
+    let mut v: Vec<String> = list.as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap().to_string()).collect();
+    v.sort();
+    v
+}
+
+fn subjects(root: &Path) -> Vec<String> {
+    sh(root, &["log", "--format=%s"]).lines().map(String::from).collect()
+}
+
+#[test]
+fn empty_repository_snapshot() {
+    let t = tmp();
+    let root = make_repo(&t.0, "empty");
+    assert_eq!(read::repo_root(root.to_str().unwrap()).unwrap(), root.to_str().unwrap());
+    let s = snap(&root);
+    assert!(s["head"].is_null());
+    assert_eq!(s["commits"], json!([]));
+    assert_eq!(s["branch"], "main");
+    write_file(&root, "a.txt", "hello\n");
+    assert_eq!(snap(&root)["status"]["unstaged"], json!([{ "path": "a.txt", "status": "?" }]));
+    write::stage(&root, &["a.txt".into()]).unwrap();
+    assert_eq!(read::status_value(&root).unwrap()["staged"], json!([{ "path": "a.txt", "status": "A" }]));
+    write::unstage(&root, &["a.txt".into()]).unwrap(); // no HEAD yet: rm --cached
+    assert_eq!(read::status_value(&root).unwrap()["staged"], json!([]));
+    write::stage(&root, &[]).unwrap();
+    write::commit(&root, "first commit", &json!({})).unwrap();
+    let s = snap(&root);
+    assert_eq!(s["commits"].as_array().unwrap().len(), 1);
+    assert_eq!(s["commits"][0]["subject"], "first commit");
+    assert_eq!(s["refs"]["local"][0]["name"], "main");
+    assert_eq!(s["refs"]["local"][0]["isHead"], true);
+    assert!(read::repo_root(t.0.join("nope").to_str().unwrap()).is_err());
+}
+
+#[test]
+fn branches_merges_details_diffs_staging_stash() {
+    let t = tmp();
+    let root = make_repo(&t.0, "graph");
+    write_file(&root, "file.txt", "one\ntwo\nthree\n");
+    write_file(&root, "name with spaces.txt", "x\n");
+    sh(&root, &["add", "-A"]);
+    sh(&root, &["commit", "-q", "-m", "initial"]);
+    sh(&root, &["checkout", "-q", "-b", "feature/login"]);
+    write_file(&root, "file.txt", "one\ntwo changed\nthree\n");
+    sh(&root, &["commit", "-q", "-am", "change two"]);
+    sh(&root, &["checkout", "-q", "main"]);
+    write_file(&root, "other.txt", "other\n");
+    sh(&root, &["add", "-A"]);
+    sh(&root, &["commit", "-q", "-m", "add other"]);
+    let m = write::merge(&root, "feature/login", &json!({ "noFf": true })).unwrap();
+    assert_eq!(m["conflicts"], false);
+    sh(&root, &["tag", "-a", "v1.0", "-m", "release"]);
+    sh(&root, &["mv", "other.txt", "renamed.txt"]);
+    sh(&root, &["commit", "-q", "-m", "rename"]);
+
+    let s = snap(&root);
+    let commits = s["commits"].as_array().unwrap();
+    assert_eq!(commits.len(), 5);
+    let merge = commits.iter().find(|c| c["parents"].as_array().unwrap().len() == 2).expect("merge commit");
+    let mut names: Vec<&str> = s["refs"]["local"].as_array().unwrap().iter().map(|b| b["name"].as_str().unwrap()).collect();
+    names.sort();
+    assert_eq!(names, ["feature/login", "main"]);
+    assert_eq!(s["refs"]["tags"][0]["name"], "v1.0");
+    assert_eq!(s["refs"]["tags"][0]["hash"], merge["hash"], "annotated tag points at the commit");
+
+    let top = read::commit_details(&root, commits[0]["hash"].as_str().unwrap()).unwrap();
+    assert_eq!(top["subject"], "rename");
+    assert_eq!(top["files"], json!([{ "status": "R", "origPath": "other.txt", "path": "renamed.txt" }]));
+    assert!(top["signature"].is_null());
+
+    let first = commits.last().unwrap();
+    let d0 = read::commit_details(&root, first["hash"].as_str().unwrap()).unwrap();
+    assert_eq!(d0["parents"], json!([]));
+    assert_eq!(d0["files"].as_array().unwrap().len(), 2);
+    let df = read::diff(&root, &json!({ "kind": "commit", "path": "file.txt", "hash": d0["hash"], "base": d0["base"] })).unwrap();
+    assert!(df["text"].as_str().unwrap().contains("+one"));
+
+    // Working-tree changes
+    write_file(&root, "file.txt", "one\ntwo changed\nthree\nfour\n");
+    write_file(&root, "name with spaces.txt", "y\n");
+    write_file(&root, "new dir/new file.txt", "n\n");
+    let st = read::status_value(&root).unwrap();
+    assert_eq!(paths(&st["unstaged"]), ["file.txt", "name with spaces.txt", "new dir/new file.txt"]);
+    let du = read::diff(&root, &json!({ "kind": "unstaged", "path": "new dir/new file.txt", "untracked": true })).unwrap();
+    assert!(du["text"].as_str().unwrap().contains("+n"));
+    let dm = read::diff(&root, &json!({ "kind": "unstaged", "path": "file.txt" })).unwrap();
+    assert!(dm["text"].as_str().unwrap().contains("+four"));
+
+    // Hunk staging with git apply --cached, and back
+    write::apply_patch(&root, dm["text"].as_str().unwrap(), true, false).unwrap();
+    assert!(read::status_value(&root).unwrap()["staged"].as_array().unwrap().iter().any(|f| f["path"] == "file.txt"));
+    let ds = read::diff(&root, &json!({ "kind": "staged", "path": "file.txt" })).unwrap();
+    write::apply_patch(&root, ds["text"].as_str().unwrap(), true, true).unwrap();
+    assert!(!read::status_value(&root).unwrap()["staged"].as_array().unwrap().iter().any(|f| f["path"] == "file.txt"));
+
+    // Discard keeps a backup that puts the files back
+    let backups = t.0.join("backups");
+    let r = write::discard(&root, &[json!({ "path": "name with spaces.txt", "status": "M" }), json!({ "path": "new dir/new file.txt", "status": "?" })], Some(&backups)).unwrap();
+    assert_eq!(paths(&read::status_value(&root).unwrap()["unstaged"]), ["file.txt"]);
+    write::restore_backup(&root, &backups, r["backup"].as_str().unwrap()).unwrap();
+    assert_eq!(read_file(&root, "name with spaces.txt"), "y\n");
+    assert_eq!(read_file(&root, "new dir/new file.txt"), "n\n");
+    write::discard(&root, &[json!({ "path": "name with spaces.txt", "status": "M" }), json!({ "path": "new dir/new file.txt", "status": "?" })], None).unwrap();
+
+    // Stash round trip, then a stash of one file only
+    write::stash_save(&root, Some("my stash"), &json!({})).unwrap();
+    assert_eq!(read::status_value(&root).unwrap()["unstaged"], json!([]));
+    let stl = read::stashes(&root).unwrap();
+    assert_eq!(stl.as_array().unwrap().len(), 1);
+    assert!(stl[0]["subject"].as_str().unwrap().contains("my stash"));
+    assert_eq!(write::stash_pop(&root, stl[0]["ref"].as_str().unwrap()).unwrap()["conflicts"], false);
+    write_file(&root, "notes.md", "keep me\n");
+    write::stash_save(&root, Some("only file"), &json!({ "paths": ["file.txt"] })).unwrap();
+    assert_eq!(paths(&read::status_value(&root).unwrap()["unstaged"]), ["notes.md"]);
+    let only = read::stashes(&root).unwrap();
+    let hash = only[0]["hash"].as_str().unwrap().to_string();
+    write::stash_drop(&root, "stash@{0}").unwrap();
+    write::stash_store(&root, &hash, "On main: only file").unwrap(); // undo the drop
+    assert_eq!(read::stashes(&root).unwrap().as_array().unwrap().len(), 1);
+    write::stash_pop(&root, "stash@{0}").unwrap();
+    fs::remove_file(root.join("notes.md")).unwrap();
+
+    // Branch create / rename / delete / restore / fast-forward
+    write::create_branch(&root, "topic", None, false).unwrap();
+    write::rename_branch(&root, "topic", "topic2").unwrap();
+    let h = sh(&root, &["rev-parse", "topic2"]);
+    write::delete_branch(&root, "topic2", false).unwrap();
+    write::restore_branch(&root, "topic2", &h).unwrap();
+    assert_eq!(sh(&root, &["rev-parse", "topic2"]), h);
+    let local = |s: &Value, n: &str| s["refs"]["local"].as_array().unwrap().iter().find(|b| b["name"] == n).unwrap()["hash"].clone();
+    let before = local(&snap(&root), "feature/login");
+    write::fast_forward(&root, "feature/login", "main").unwrap();
+    assert_ne!(before, local(&snap(&root), "feature/login"));
+    let e = write::fast_forward(&root, "main", before.as_str().unwrap()).unwrap_err();
+    assert!(e.message.contains("diverged"));
+}
+
+fn conflict_repo(base: &Path) -> PathBuf {
+    let root = make_repo(base, "conflict");
+    write_file(&root, "c.txt", "top\nbase\nbottom\n");
+    sh(&root, &["add", "-A"]);
+    sh(&root, &["commit", "-q", "-m", "base"]);
+    sh(&root, &["checkout", "-q", "-b", "other"]);
+    write_file(&root, "c.txt", "top\ntheirs\nbottom\n");
+    sh(&root, &["commit", "-q", "-am", "theirs"]);
+    sh(&root, &["checkout", "-q", "main"]);
+    write_file(&root, "c.txt", "top\nours\nbottom\n");
+    sh(&root, &["commit", "-q", "-am", "ours"]);
+    root
+}
+
+#[test]
+fn merge_conflicts_reported_and_resolvable() {
+    let t = tmp();
+    let root = conflict_repo(&t.0);
+    let r = write::merge(&root, "other", &json!({})).unwrap();
+    assert_eq!(r["conflicts"], true);
+    let s = snap(&root);
+    assert_eq!(s["state"], "merge");
+    assert_eq!(s["status"]["conflicted"].as_array().unwrap().len(), 1);
+    assert!(s["mergeMessage"].as_str().unwrap().contains("Merge branch 'other'"));
+    let dc = read::diff(&root, &json!({ "kind": "conflict", "path": "c.txt" })).unwrap();
+    assert!(dc["text"].as_str().unwrap().contains("<<<<<<<"));
+
+    // The three versions for the conflict editor, with labels in words.
+    let cf = read::conflict_file(&root, "c.txt").unwrap();
+    assert_eq!(cf["base"], "top\nbase\nbottom\n");
+    assert_eq!(cf["ours"], "top\nours\nbottom\n");
+    assert_eq!(cf["theirs"], "top\ntheirs\nbottom\n");
+    assert_eq!(cf["labels"]["ours"], "main");
+    assert_eq!(cf["labels"]["theirs"], "other");
+
+    // Save a hand-made resolution (both sides) and finish the merge.
+    write::save_resolution(&root, "c.txt", "top\nours\ntheirs\nbottom\n", true).unwrap();
+    assert_eq!(write::continue_operation(&root).unwrap()["conflicts"], false);
+    assert!(snap(&root)["state"].is_null());
+    assert_eq!(read_file(&root, "c.txt"), "top\nours\ntheirs\nbottom\n");
+    let msg = sh(&root, &["log", "-1", "--format=%B"]);
+    assert!(msg.starts_with("Merge branch 'other'") && !msg.contains("# Conflicts"), "{msg}");
+
+    // Taking one side, and the abort path.
+    sh(&root, &["checkout", "-q", "-b", "x", "HEAD~1"]);
+    write_file(&root, "c.txt", "x\n");
+    sh(&root, &["commit", "-q", "-am", "x"]);
+    assert_eq!(write::merge(&root, "main", &json!({})).unwrap()["conflicts"], true);
+    write::resolve_conflict(&root, "c.txt", Some("theirs")).unwrap();
+    assert_eq!(read_file(&root, "c.txt"), "top\nours\ntheirs\nbottom\n");
+    write::abort_operation(&root).unwrap();
+    assert!(snap(&root)["state"].is_null());
+}
+
+#[test]
+fn rebase_conflict_labels_and_delete_conflicts() {
+    let t = tmp();
+    let root = conflict_repo(&t.0);
+    sh(&root, &["checkout", "-q", "other"]);
+    let r = write::rebase(&root, "main", None).unwrap();
+    assert_eq!(r["conflicts"], true);
+    let s = snap(&root);
+    assert_eq!(s["state"], "rebase");
+    assert_eq!(s["rebase"]["branch"], "other");
+    let labels = read::conflict_labels(&root).unwrap();
+    assert_eq!(labels["state"], "rebase");
+    assert_eq!(labels["theirs"], "theirs", "the commit being replayed, by its subject");
+    write::abort_operation(&root).unwrap();
+
+    // Modify/delete conflict: keep it deleted.
+    sh(&root, &["checkout", "-q", "main"]);
+    sh(&root, &["checkout", "-q", "-b", "deleter", "HEAD~1"]);
+    sh(&root, &["rm", "-q", "c.txt"]);
+    sh(&root, &["commit", "-q", "-m", "delete c"]);
+    assert_eq!(write::merge(&root, "main", &json!({})).unwrap()["conflicts"], true);
+    write::resolve_conflict(&root, "c.txt", Some("delete")).unwrap();
+    assert_eq!(write::continue_operation(&root).unwrap()["conflicts"], false);
+    assert!(!root.join("c.txt").exists());
+}
+
+#[test]
+fn push_pull_fetch_against_a_bare_remote() {
+    let t = tmp();
+    let bare = t.0.join("remote.git");
+    sh(&t.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    let root = make_repo(&t.0, "pusher");
+    write_file(&root, "a.txt", "a\n");
+    sh(&root, &["add", "-A"]);
+    sh(&root, &["commit", "-q", "-m", "a"]);
+    let e = write::push(&root, &json!({}), None).unwrap_err();
+    assert!(e.message.contains("no remote"));
+    assert_eq!(e.code, "NO_REMOTE");
+    write::add_remote(&root, "origin", bare.to_str().unwrap()).unwrap();
+    let lines = std::cell::RefCell::new(vec![]);
+    let cb = |l: &str| lines.borrow_mut().push(l.to_string());
+    assert_eq!(write::push(&root, &json!({}), Some(&cb)).unwrap()["setUpstream"], true);
+    let s = snap(&root);
+    assert_eq!(s["upstream"], "origin/main");
+    assert_eq!(s["refs"]["remote"][0]["name"], "origin/main");
+    assert_eq!(s["refs"]["remote"][0]["remote"], "origin");
+
+    let clone2 = t.0.join("clone2");
+    write::clone(bare.to_str().unwrap(), clone2.to_str().unwrap(), true, None).unwrap();
+    sh(&clone2, &["config", "user.name", "B"]);
+    sh(&clone2, &["config", "user.email", "b@example.com"]);
+    write_file(&clone2, "b.txt", "b\n");
+    sh(&clone2, &["add", "-A"]);
+    sh(&clone2, &["commit", "-q", "-m", "b"]);
+    write::push(&clone2, &json!({}), None).unwrap();
+    write::fetch(&root, None, false).unwrap();
+    assert_eq!(snap(&root)["behind"], 1);
+    assert_eq!(write::pull(&root, "ff-only", None, false).unwrap()["conflicts"], false);
+    let s = snap(&root);
+    assert_eq!(s["behind"], 0);
+    assert_eq!(s["commits"][0]["subject"], "b");
+
+    sh(&clone2, &["checkout", "-q", "-b", "remote-only"]);
+    sh(&clone2, &["push", "-q", "-u", "origin", "remote-only"]);
+    write::fetch(&root, None, true).unwrap();
+    assert_eq!(write::checkout_remote(&root, "origin/remote-only", "remote-only").unwrap()["existed"], false);
+    let s = snap(&root);
+    assert_eq!(s["branch"], "remote-only");
+    assert_eq!(s["upstream"], "origin/remote-only");
+
+    // Tags to and from the remote
+    sh(&root, &["tag", "t1"]);
+    write::push_tag(&root, "origin", "t1", None).unwrap();
+    assert!(sh(&bare, &["tag"]).contains("t1"));
+    write::delete_remote_tag(&root, "origin", "t1", None).unwrap();
+    assert!(!sh(&bare, &["tag"]).contains("t1"));
+    write::set_remote_url(&root, "origin", bare.to_str().unwrap()).unwrap();
+    write::rename_remote(&root, "origin", "upstream").unwrap();
+    assert_eq!(read::remotes(&root).unwrap(), ["upstream"]);
+}
+
+#[test]
+fn parse_status_porcelain_v2() {
+    let raw = [
+        "# branch.oid abc",
+        "# branch.head main",
+        "# branch.upstream origin/main",
+        "# branch.ab +2 -1",
+        "1 .M N... 100644 100644 100644 aaa bbb some file.txt",
+        "2 R. N... 100644 100644 100644 aaa bbb R100 new name.txt",
+        "old name.txt",
+        "u UU N... 100644 100644 100644 100644 a b c conflict file.txt",
+        "? untracked file.txt",
+        "",
+    ]
+    .join("\0");
+    let s = read::parse_status(&raw);
+    assert_eq!(serde_json::to_value(&s.branch).unwrap(), json!({ "oid": "abc", "head": "main", "upstream": "origin/main", "ahead": 2, "behind": 1 }));
+    assert_eq!(json!(s.unstaged), json!([{ "path": "some file.txt", "status": "M" }, { "path": "untracked file.txt", "status": "?" }]));
+    assert_eq!(json!(s.staged), json!([{ "path": "new name.txt", "origPath": "old name.txt", "status": "R" }]));
+    assert_eq!(json!(s.conflicted), json!([{ "path": "conflict file.txt", "status": "U", "xy": "UU" }]));
+}
+
+struct Five {
+    root: PathBuf,
+    h: std::collections::HashMap<&'static str, String>,
+}
+
+fn five(base: &Path) -> Five {
+    let root = make_repo(base, "five");
+    let mut h = std::collections::HashMap::new();
+    for n in ["A", "B", "C", "D", "E"] {
+        write_file(&root, &format!("{n}.txt"), n);
+        sh(&root, &["add", "-A"]);
+        sh(&root, &["commit", "-q", "-m", &format!("add {n}")]);
+        h.insert(n, sh(&root, &["rev-parse", "HEAD"]));
+    }
+    Five { root, h }
+}
+
+#[test]
+fn squash_adjacent_commits_with_a_new_message() {
+    let t = tmp();
+    let f = five(&t.0);
+    let root = &f.root;
+    write_file(root, "dirty.txt", "uncommitted");
+    let r = write::rewrite_history(root, &json!({ "kind": "squash", "hashes": [f.h["C"], f.h["D"]], "message": "C and D together\n\nbody" })).unwrap();
+    assert_eq!(r["conflicts"], false);
+    assert_eq!(subjects(root), ["add E", "C and D together", "add B", "add A"]);
+    assert!(root.join("C.txt").exists() && root.join("D.txt").exists());
+    assert_eq!(read_file(root, "dirty.txt"), "uncommitted", "uncommitted work survives (autostash)");
+    assert!(sh(root, &["log", "-1", "--skip=1", "--format=%B"]).contains("body"));
+    let e = write::rewrite_history(root, &json!({ "kind": "squash", "hashes": [sh(root, &["rev-parse", "HEAD"]), sh(root, &["rev-parse", "HEAD~2"])], "message": "x" })).unwrap_err();
+    assert!(e.message.contains("next to each other"));
+}
+
+#[test]
+fn drop_reword_and_move() {
+    let t = tmp();
+    let f = five(&t.0);
+    let root = &f.root;
+    write::rewrite_history(root, &json!({ "kind": "drop", "hashes": [f.h["B"]] })).unwrap();
+    assert_eq!(subjects(root), ["add E", "add D", "add C", "add A"]);
+    assert!(!root.join("B.txt").exists());
+    let c = sh(root, &["rev-parse", "HEAD~2"]);
+    write::rewrite_history(root, &json!({ "kind": "reword", "hashes": [c], "message": "C, renamed" })).unwrap();
+    assert_eq!(subjects(root), ["add E", "add D", "C, renamed", "add A"]);
+    write_file(root, "staged.txt", "s");
+    sh(root, &["add", "staged.txt"]);
+    write::rewrite_history(root, &json!({ "kind": "reword", "hashes": [sh(root, &["rev-parse", "HEAD"])], "message": "E, renamed" })).unwrap();
+    assert_eq!(subjects(root)[0], "E, renamed");
+    assert!(sh(root, &["status", "--porcelain"]).contains("A  staged.txt"), "rewording HEAD leaves staged changes alone");
+    sh(root, &["reset", "-q"]);
+    fs::remove_file(root.join("staged.txt")).unwrap();
+    write::rewrite_history(root, &json!({ "kind": "move", "hashes": [sh(root, &["rev-parse", "HEAD"])], "direction": "down" })).unwrap();
+    assert_eq!(subjects(root), ["add D", "E, renamed", "C, renamed", "add A"]);
+    write::rewrite_history(root, &json!({ "kind": "move", "hashes": [sh(root, &["rev-parse", "HEAD~3"])], "direction": "up" })).unwrap();
+    assert_eq!(subjects(root), ["add D", "E, renamed", "add A", "C, renamed"]);
+}
+
+#[test]
+fn interactive_rebase_plan() {
+    let t = tmp();
+    let f = five(&t.0);
+    let root = &f.root;
+    // From B to E, oldest first: reorder, squash D into C with a message, drop B, reword E.
+    let plan = json!({ "kind": "plan", "steps": [
+        { "hash": f.h["C"], "action": "pick" },
+        { "hash": f.h["D"], "action": "squash", "message": "C+D" },
+        { "hash": f.h["B"], "action": "drop" },
+        { "hash": f.h["E"], "action": "reword", "message": "E!" },
+    ]});
+    let r = write::rewrite_history(root, &plan).unwrap();
+    assert_eq!(r["conflicts"], false);
+    assert_eq!(subjects(root), ["E!", "C+D", "add A"]);
+    assert!(!root.join("B.txt").exists() && root.join("D.txt").exists());
+    // The plan must cover every commit up to HEAD, and can't start with a squash.
+    let e = write::rewrite_history(root, &json!({ "kind": "plan", "steps": [{ "hash": sh(root, &["rev-parse", "HEAD~1"]), "action": "pick" }] })).unwrap_err();
+    assert!(e.message.contains("every commit"));
+    let e = write::rewrite_history(root, &json!({ "kind": "plan", "steps": [{ "hash": sh(root, &["rev-parse", "HEAD"]), "action": "fixup" }] })).unwrap_err();
+    assert!(e.message.contains("nothing before it"));
+    // "edit" stops the rebase for changes; continuing finishes it.
+    let r = write::rewrite_history(root, &json!({ "kind": "plan", "steps": [{ "hash": sh(root, &["rev-parse", "HEAD~1"]), "action": "edit" }, { "hash": sh(root, &["rev-parse", "HEAD"]), "action": "pick" }] })).unwrap();
+    assert_eq!(r["paused"], true);
+    assert_eq!(snap(root)["state"], "rebase");
+    assert_eq!(snap(root)["rebase"]["editing"], true);
+    assert_eq!(write::continue_operation(root).unwrap()["conflicts"], false);
+    assert!(snap(root)["state"].is_null());
+}
+
+#[test]
+fn several_commits_compare_patch_and_merge_limit() {
+    let t = tmp();
+    let f = five(&t.0);
+    let root = &f.root;
+    sh(root, &["checkout", "-q", "-b", "side", &f.h["C"]]);
+    write_file(root, "S1.txt", "s1");
+    sh(root, &["add", "-A"]);
+    sh(root, &["commit", "-q", "-m", "side 1"]);
+    let s1 = sh(root, &["rev-parse", "HEAD"]);
+    write_file(root, "S2.txt", "s2");
+    sh(root, &["add", "-A"]);
+    sh(root, &["commit", "-q", "-m", "side 2"]);
+    let s2 = sh(root, &["rev-parse", "HEAD"]);
+    sh(root, &["checkout", "-q", "main"]);
+    assert_eq!(write::cherry_pick_many(root, &[s1, s2]).unwrap()["conflicts"], false);
+    assert_eq!(&subjects(root)[..2], ["side 2", "side 1"]);
+    let top2 = [sh(root, &["rev-parse", "HEAD"]), sh(root, &["rev-parse", "HEAD~1"])];
+    write::revert_many(root, &top2).unwrap();
+    assert!(!root.join("S1.txt").exists() && !root.join("S2.txt").exists());
+    assert_eq!(paths(&write::compare_files(root, &f.h["A"], Some(&f.h["C"])).unwrap()), ["B.txt", "C.txt"]);
+    write_file(root, "A.txt", "changed");
+    assert!(write::compare_files(root, &f.h["E"], None).unwrap().as_array().unwrap().iter().any(|x| x["path"] == "A.txt"));
+    sh(root, &["checkout", "--", "A.txt"]);
+    let patch = write::format_patch(root, &[f.h["B"].clone(), f.h["C"].clone()]).unwrap();
+    assert_eq!(patch.lines().filter(|l| l.starts_with("From ") && l.len() > 45).count(), 2);
+
+    // A format-patch file applies with git am.
+    let pfile = t.0.join("bc.patch");
+    fs::write(&pfile, &patch).unwrap();
+    sh(root, &["checkout", "-q", "-b", "apply-here", &f.h["A"]]);
+    assert_eq!(write::apply_patch_file(root, pfile.to_str().unwrap()).unwrap()["conflicts"], false);
+    assert_eq!(&subjects(root)[..2], ["add C", "add B"]);
+    sh(root, &["checkout", "-q", "main"]);
+
+    sh(root, &["merge", "-q", "--no-ff", "--no-edit", "side"]);
+    let e = write::rewrite_history(root, &json!({ "kind": "drop", "hashes": [f.h["B"]] })).unwrap_err();
+    assert!(e.message.contains("since its last merge"));
+}
+
+#[test]
+fn file_history_blame_reflog_search_tree() {
+    let t = tmp();
+    let root = make_repo(&t.0, "hist");
+    write_file(&root, "old.txt", "one\n");
+    sh(&root, &["add", "-A"]);
+    sh(&root, &["commit", "-q", "-m", "create"]);
+    sh(&root, &["mv", "old.txt", "new.txt"]);
+    sh(&root, &["commit", "-q", "-m", "rename it"]);
+    write_file(&root, "new.txt", "one\ntwo\n");
+    sh(&root, &["-c", "user.name=Grace", "commit", "-q", "-am", "add two"]);
+
+    let h = read::file_history(&root, "new.txt", 100).unwrap();
+    let list = h.as_array().unwrap();
+    assert_eq!(list.len(), 3);
+    assert_eq!(list[0]["subject"], "add two");
+    assert_eq!(list[1]["status"], "R");
+    assert_eq!(list[1]["origPath"], "old.txt");
+    assert_eq!(list[2]["path"], "old.txt", "follows the file back past its rename");
+
+    let b = read::blame(&root, "new.txt", None).unwrap();
+    let lines = b["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0]["text"], "one");
+    let who = |l: &Value| b["commits"][l["hash"].as_str().unwrap()]["author"].clone();
+    assert_eq!(who(&lines[0]), "Test User");
+    assert_eq!(who(&lines[1]), "Grace");
+    assert_eq!(b["commits"][lines[1]["hash"].as_str().unwrap()]["summary"], "add two");
+
+    let rl = read::reflog(&root, 10).unwrap();
+    assert!(rl[0]["action"].as_str().unwrap().starts_with("commit"));
+
+    let found = |text: &str, mode: &str| read::search_commits(&root, &json!({ "text": text, "mode": mode })).unwrap().as_array().unwrap().len();
+    assert_eq!(found("RENAME", "message"), 1);
+    assert_eq!(found("grace", "author"), 1);
+    assert_eq!(found("two", "content"), 1);
+    assert_eq!(found("one", "content"), 1, "a pure rename adds and removes no lines");
+    assert_eq!(found("t(w", "content"), 0, "special characters are literal");
+    assert_eq!(found("old", "path"), 2);
+    assert_eq!(found("", "message"), 0);
+
+    let tree = read::tree_files(&root, "HEAD").unwrap();
+    assert_eq!(tree[0]["path"], "new.txt");
+    assert_eq!(read::file_at(&root, "HEAD~2", "old.txt").unwrap()["text"], "one\n");
+
+    // Restore an old version of a file.
+    let backups = t.0.join("bk");
+    let r = write::restore_file(&root, "HEAD~1", "new.txt", Some(&backups)).unwrap();
+    assert_eq!(read_file(&root, "new.txt"), "one\n");
+    write::restore_backup(&root, &backups, r["backup"].as_str().unwrap()).unwrap();
+    assert_eq!(read_file(&root, "new.txt"), "one\ntwo\n");
+}
+
+#[test]
+fn images_binary_and_lfs_pointers() {
+    let t = tmp();
+    let root = make_repo(&t.0, "bin");
+    let png1: Vec<u8> = vec![0x89, b'P', b'N', b'G', 0, 1, 2, 3];
+    fs::write(root.join("pic.png"), &png1).unwrap();
+    write_file(&root, "big.psd", "version https://git-lfs.github.com/spec/v1\noid sha256:abc123\nsize 12345\n");
+    sh(&root, &["add", "-A"]);
+    sh(&root, &["commit", "-q", "-m", "pics"]);
+    fs::write(root.join("pic.png"), [0x89, b'P', b'N', b'G', 9, 9]).unwrap();
+    let p = read::blob_pair(&root, &json!({ "kind": "unstaged", "path": "pic.png", "status": "M" })).unwrap();
+    assert_eq!(p["old"]["size"], 8);
+    assert_eq!(p["new"]["size"], 6);
+    let head = sh(&root, &["rev-parse", "HEAD"]);
+    let c = read::blob_pair(&root, &json!({ "kind": "commit", "path": "pic.png", "status": "A", "hash": head })).unwrap();
+    assert!(c["old"].is_null());
+    assert_eq!(c["new"]["size"], 8);
+    let l = read::blob_pair(&root, &json!({ "kind": "commit", "path": "big.psd", "status": "A", "hash": head })).unwrap();
+    assert_eq!(l["new"]["lfs"]["size"], 12345);
+    assert_eq!(l["new"]["lfs"]["oid"], "abc123");
+    // LFS use is read from .gitattributes.
+    write_file(&root, ".gitattributes", "*.psd filter=lfs diff=lfs merge=lfs -text\n# *.zip filter=lfs\n");
+    let info = read::lfs_info(&root);
+    assert_eq!(info["used"], true);
+    assert_eq!(info["patterns"], json!(["*.psd"]));
+}
+
+#[test]
+fn submodules_and_worktrees() {
+    let t = tmp();
+    let lib = make_repo(&t.0, "lib");
+    write_file(&lib, "lib.txt", "lib\n");
+    sh(&lib, &["add", "-A"]);
+    sh(&lib, &["commit", "-q", "-m", "lib"]);
+    let app = make_repo(&t.0, "app");
+    write_file(&app, "app.txt", "app\n");
+    sh(&app, &["add", "-A"]);
+    sh(&app, &["commit", "-q", "-m", "app"]);
+    sh(&app, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", lib.to_str().unwrap(), "vendor/lib"]);
+    sh(&app, &["commit", "-q", "-m", "add lib"]);
+    let subs = snap(&app)["submodules"].clone();
+    assert_eq!(subs[0]["path"], "vendor/lib");
+    assert_eq!(subs[0]["state"], "ok");
+
+    // A fresh clone has it uninitialized until it's updated.
+    let clone = t.0.join("app2");
+    sh(&t.0, &["-c", "protocol.file.allow=always", "clone", "-q", app.to_str().unwrap(), clone.to_str().unwrap()]);
+    let clone = fs::canonicalize(clone).unwrap();
+    assert_eq!(snap(&clone)["submodules"][0]["state"], "uninitialized");
+    sh(&clone, &["config", "protocol.file.allow", "always"]);
+    std::env::set_var("GIT_CONFIG_COUNT", "1");
+    std::env::set_var("GIT_CONFIG_KEY_0", "protocol.file.allow");
+    std::env::set_var("GIT_CONFIG_VALUE_0", "always");
+    write::submodule_update(&clone, None, &json!({}), None).unwrap();
+    assert_eq!(snap(&clone)["submodules"][0]["state"], "ok");
+    assert!(clone.join("vendor/lib/lib.txt").exists());
+
+    // Worktrees
+    let wt = t.0.join("app-wt");
+    write::worktree_add(&app, wt.to_str().unwrap(), "wt-branch", true, None).unwrap();
+    let list = read::worktrees(&app, true).unwrap();
+    assert!(list.iter().any(|w| w["branch"] == "wt-branch"));
+    assert_eq!(snap(&app)["worktrees"].as_array().unwrap().len(), 1, "the snapshot lists the other worktrees");
+    write::worktree_remove(&app, wt.to_str().unwrap(), false).unwrap();
+    assert!(!wt.exists());
+}
+
+#[test]
+fn bisect_finds_the_first_bad_commit() {
+    let t = tmp();
+    let root = make_repo(&t.0, "bisect");
+    let mut hashes = vec![];
+    for i in 0..8 {
+        write_file(&root, "v.txt", &format!("{} {i}\n", if i >= 5 { "broken" } else { "fine" }));
+        sh(&root, &["add", "-A"]);
+        sh(&root, &["commit", "-q", "-m", &format!("c{i}")]);
+        hashes.push(sh(&root, &["rev-parse", "HEAD"]));
+    }
+    write::bisect_start(&root, &hashes[7], &hashes[0]).unwrap();
+    assert_eq!(snap(&root)["bisect"]["active"], true);
+    let mut out = String::new();
+    for _ in 0..6 {
+        let bad = read_file(&root, "v.txt").contains("broken");
+        out = write::bisect_mark(&root, if bad { "bad" } else { "good" }, None).unwrap()["output"].as_str().unwrap().to_string();
+        if out.contains("is the first bad commit") {
+            break;
+        }
+    }
+    assert!(out.contains(&hashes[5]), "{out}");
+    assert_eq!(snap(&root)["bisect"]["firstBad"], hashes[5]);
+    write::bisect_reset(&root).unwrap();
+    assert!(snap(&root)["bisect"].is_null());
+}
+
+#[test]
+fn graph_filters_hide_and_solo() {
+    let t = tmp();
+    let root = make_repo(&t.0, "filters");
+    write_file(&root, "a", "a");
+    sh(&root, &["add", "-A"]);
+    sh(&root, &["commit", "-q", "-m", "base"]);
+    for b in ["one", "two"] {
+        sh(&root, &["checkout", "-q", "-b", b, "main"]);
+        write_file(&root, b, b);
+        sh(&root, &["add", "-A"]);
+        sh(&root, &["commit", "-q", "-m", &format!("on {b}")]);
+    }
+    sh(&root, &["checkout", "-q", "main"]);
+    let subs = |f: read::GraphFilter| -> Vec<String> { read::snapshot(&root, 100, &f).unwrap()["commits"].as_array().unwrap().iter().map(|c| c["subject"].as_str().unwrap().to_string()).collect() };
+    assert_eq!(subs(read::GraphFilter::default()).len(), 3);
+    let hidden = subs(read::GraphFilter { hide: vec!["refs/heads/one".into()], solo: vec![] });
+    assert!(!hidden.contains(&"on one".to_string()) && hidden.contains(&"on two".to_string()));
+    let solo = subs(read::GraphFilter { hide: vec![], solo: vec!["refs/heads/one".into()] });
+    assert!(solo.contains(&"on one".to_string()) && !solo.contains(&"on two".to_string()));
+}
+
+#[test]
+fn commit_options_identity_and_config() {
+    let t = tmp();
+    let root = make_repo(&t.0, "opts");
+    write_file(&root, "a", "a");
+    write::stage(&root, &[]).unwrap();
+    write::commit(&root, "with sign-off", &json!({ "signoff": true })).unwrap();
+    assert!(sh(&root, &["log", "-1", "--format=%B"]).contains("Signed-off-by: Test User <test@example.com>"));
+    // A failing hook stops the commit; skipping hooks gets past it.
+    write_file(&root, ".git/hooks/pre-commit", "#!/bin/sh\necho 'lint failed' >&2\nexit 1\n");
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(root.join(".git/hooks/pre-commit"), fs::Permissions::from_mode(0o755)).unwrap();
+    write_file(&root, "b", "b");
+    write::stage(&root, &[]).unwrap();
+    let e = write::commit(&root, "blocked", &json!({})).unwrap_err();
+    assert!(e.stderr.contains("lint failed"));
+    write::commit(&root, "skipped hooks", &json!({ "noVerify": true })).unwrap();
+    assert_eq!(subjects(&root)[0], "skipped hooks");
+    // Local config
+    write::set_config(Some(&root), "local", "user.name", Some("Someone Else")).unwrap();
+    assert_eq!(read::get_config(Some(&root), &["local:user.name".into()]).unwrap()["local:user.name"], "Someone Else");
+    write::set_config(Some(&root), "local", "user.name", None).unwrap();
+    assert!(read::get_config(Some(&root), &["local:user.name".into()]).unwrap()["local:user.name"].is_null());
+    assert!(write::set_config(Some(&root), "local", "core.hooksPath", Some("/tmp")).is_err(), "only known keys");
+    // .gitignore lines and patterns
+    write::add_to_gitignore(&root, "build/out.log", false).unwrap();
+    write::add_to_gitignore(&root, "*.tmp", true).unwrap();
+    write::add_to_gitignore(&root, "*.tmp", true).unwrap();
+    assert_eq!(read_file(&root, ".gitignore"), "/build/out.log\n*.tmp\n");
+}
+
+#[test]
+fn stash_with_untracked_files_shows_them() {
+    let t = tmp();
+    let root = make_repo(&t.0, "st");
+    write_file(&root, "a", "a");
+    sh(&root, &["add", "-A"]);
+    sh(&root, &["commit", "-q", "-m", "a"]);
+    write_file(&root, "a", "changed");
+    write_file(&root, "new.txt", "brand new");
+    write::stash_save(&root, Some("both"), &json!({})).unwrap();
+    let h = read::stashes(&root).unwrap()[0]["hash"].as_str().unwrap().to_string();
+    let d = read::commit_details(&root, &h).unwrap();
+    assert_eq!(d["stash"], true);
+    let files = d["files"].as_array().unwrap();
+    assert!(files.iter().any(|f| f["path"] == "a"));
+    let u = files.iter().find(|f| f["path"] == "new.txt").expect("untracked file listed");
+    let df = read::diff(&root, &json!({ "kind": "commit", "path": "new.txt", "hash": u["hash"], "base": u["base"] })).unwrap();
+    assert!(df["text"].as_str().unwrap().contains("+brand new"));
+}
+
+#[test]
+fn safe_join_refuses_escapes() {
+    let root = Path::new("/tmp/repo");
+    assert!(burl_lib::git::safe_join(root, "a/b.txt").is_ok());
+    assert!(burl_lib::git::safe_join(root, "../etc/passwd").is_err());
+    assert!(burl_lib::git::safe_join(root, "a/../../x").is_err());
+    assert!(burl_lib::git::safe_join(root, "/etc/passwd").is_err());
+}
+
+#[test]
+fn scan_finds_repos_by_depth() {
+    use burl_lib::scan::{scan, ScanOpts};
+    let t = tmp();
+    let r = &t.0;
+    for p in ["top", "work/client/app", "work/client/app2", "deep/a/b/c/d/e/repo", "x/node_modules/pkg", ".hidden/secret", "Thing.app/inner", "top/sub/inner"] {
+        fs::create_dir_all(r.join(p).join(".git")).unwrap();
+    }
+    std::os::unix::fs::symlink(r, r.join("work/loop")).unwrap();
+    let run = |depth: usize, hidden: bool, nested: bool| -> Vec<String> {
+        let v = scan(r, &ScanOpts { max_depth: depth, skip_hidden: !hidden, nested }, &|| false, &|_| {});
+        v["repos"].as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).collect()
+    };
+    let p = |s: &str| r.join(s).to_string_lossy().to_string();
+    assert_eq!(run(1, false, false), [p("top")]);
+    assert_eq!(run(3, false, false), [p("top"), p("work/client/app"), p("work/client/app2")]);
+    let all = run(usize::MAX, false, false);
+    assert!(all.contains(&p("deep/a/b/c/d/e/repo")));
+    assert!(!all.iter().any(|x| x.contains("node_modules") || x.contains(".hidden") || x.contains(".app")));
+    assert!(!all.contains(&p("top/sub/inner")));
+    let with = run(usize::MAX, true, true);
+    assert!(with.contains(&p(".hidden/secret")) && with.contains(&p("top/sub/inner")));
+    let cancelled = scan(r, &ScanOpts { max_depth: 9, skip_hidden: true, nested: false }, &|| true, &|_| {});
+    assert_eq!(cancelled["cancelled"], true);
+}
