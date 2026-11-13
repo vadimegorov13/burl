@@ -5,7 +5,7 @@ import { commitMatches } from '../lib/refs.js';
 import { bus } from '../api.js';
 import { ui } from '../ui.js';
 import { Icon } from './common.jsx';
-import { dragProps } from './Sidebar.jsx';
+import { refKeys } from './Sidebar.jsx';
 import { avatarImage, useAvatarVersion } from '../avatars.js';
 import { COLUMN_DEFS, DEFAULT_COLUMNS, resolveColumns } from '../lib/columns.js';
 import { currentTheme, isLightColor, onThemeChange, themeVersion } from '../theme.js';
@@ -199,9 +199,9 @@ function RefPills({ pills, color, actions }) {
       className={`ref-pill ${p.kind}${p.isHead ? ' is-head' : ''}`}
       style={style(p)}
       title={
-        p.kind === 'local'
-          ? `${p.name}${p.remotes.length ? `  (also ${p.remotes.join(', ')})` : ''}\nDouble-click to check out · drag onto another branch to merge`
-          : p.name
+        p.kind === 'head'
+          ? p.name
+          : `${p.name}${p.kind === 'local' && p.remotes.length ? `  (also ${p.remotes.join(', ')})` : ''}\nDouble-click to check out · drag onto a branch, a remote or a commit for more`
       }
       onDoubleClick={(e) => {
         e.stopPropagation();
@@ -212,7 +212,7 @@ function RefPills({ pills, color, actions }) {
         e.stopPropagation();
         actions.refMenu(p);
       }}
-      {...dragProps(p, actions)}
+      {...(p.kind === 'head' ? {} : refKeys(`${p.kind}:${p.name}`))}
     >
       {p.isHead && p.kind !== 'head' && <Icon name="check" size={11} strokeWidth={3} />}
       {p.kind === 'local' && <Icon name="laptop" size={11} />}
@@ -311,6 +311,7 @@ export default function Graph({ snap, layout, refMap, selection, onSelectCommit,
   const [matchPos, setMatchPos] = useState(-1);
   const [gearAnchor, setGearAnchor] = useState(null);
   const [dragCols, setDragCols] = useState(null);
+  const [resizingCol, setResizingCol] = useState(null); // the column whose border is being dragged
   const rows = layout.rows;
   const lanes = Math.min(layout.width, MAX_LANES);
   const autoGraphW = PAD * 2 + lanes * LANE_W;
@@ -358,10 +359,13 @@ export default function Graph({ snap, layout, refMap, selection, onSelectCommit,
       window.removeEventListener('mousemove', move);
       window.removeEventListener('mouseup', up);
       document.body.classList.remove('resizing');
+      setResizingCol(null);
       setDragCols(null);
       updateSettings({ columns: live });
     };
+    // body.resizing only holds the cursor; the highlight follows the `dragging` handle.
     document.body.classList.add('resizing');
+    setResizingCol(id);
     window.addEventListener('mousemove', move);
     window.addEventListener('mouseup', up);
   };
@@ -520,6 +524,7 @@ export default function Graph({ snap, layout, refMap, selection, onSelectCommit,
         key={r.hash}
         className={`g-row${isSel ? ' selected' : ''}${dim ? ' dim' : ''}${r.isWip ? ' wip' : ''}${r.hash === snap.head ? ' is-head' : ''}`}
         style={{ top: i * ROW_H, height: ROW_H, paddingRight: rowPad, '--lane': color, '--lane-bg': hexToRgba(color, 0.16) }}
+        data-drop={r.isWip ? undefined : `commit:${r.hash}`}
         onMouseDown={(e) => {
           if (e.button === 2) {
             // right-clicking inside a multi-selection keeps it
@@ -578,7 +583,7 @@ export default function Graph({ snap, layout, refMap, selection, onSelectCommit,
     <div key={id} className={`g-col-title g-${id}-title`} style={{ width: W[id] }}>
       <span className="g-col-label">{label}</span>
       <div
-        className={`col-resize ${side}`}
+        className={`col-resize ${side}${resizingCol === id ? ' dragging' : ''}`}
         onMouseDown={startResize(id, side)}
         onDoubleClick={() => resetWidth(id)}
         title="Drag to resize · double-click to reset"

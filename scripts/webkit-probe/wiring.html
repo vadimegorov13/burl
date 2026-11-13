@@ -1,0 +1,29 @@
+<!doctype html>
+<!-- The real Sidebar and Graph with a made-up repository, and the drag hook RepoView
+     installs. wiring.test.jsx drives it; `make probe` bundles it into dist/probe/. -->
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="../../ui/styles.css" />
+    <style>
+      html,
+      body {
+        width: 1000px;
+        height: 700px;
+      }
+      #root,
+      .repo {
+        height: 700px;
+      }
+    </style>
+    <script>
+      // The Rust side isn't here: answer every call with nothing.
+      const none = () => Promise.resolve({ ok: true, data: null });
+      window.burl = { git: none, app: none, on: () => () => {}, askpassReply: () => {}, term: { create: none, kill: none, titles: none, write: () => {}, resize: () => {} } };
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script src="../../dist/probe/wiring.bundle.js"></script>
+  </body>
+</html>

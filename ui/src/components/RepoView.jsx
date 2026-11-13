@@ -10,7 +10,9 @@ import { Icon, Resizer, Spinner } from './common.jsx';
 import { Popover, SearchList } from './Dropdown.jsx';
 import RepoChooser from './RepoChooser.jsx';
 import TerminalPanel, { useTerminals } from './TerminalPanel.jsx';
-import { stateFor as termState, toggle as toggleTerminal, setOpen as setTerminalOpen, createSession } from '../terminals.js';
+import { stateFor as termState, toggle as toggleTerminal, setOpen as setTerminalOpen, createSession, typeText } from '../terminals.js';
+import { installPointerDrag } from '../lib/pointerDrag.js';
+import { sourceFromKey, targetFromKey, canDrop, dropHint, textFor, shellQuote } from '../lib/refDrop.js';
 import { current } from '../current.js';
 import Sidebar from './Sidebar.jsx';
 import Graph from './Graph.jsx';
@@ -391,6 +393,68 @@ function BisectBanner({ snap, message, actions }) {
   );
 }
 
+// ---------------------------------------------------------------- dropping a branch's name as text
+
+const TEXT = { kind: 'text' };
+const TEXT_INPUTS = new Set(['text', 'search', 'url', 'tel']);
+
+/** A field a dragged name can be typed into (not the terminal's own input). */
+function textField(el) {
+  if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) || el.disabled || el.readOnly) return null;
+  if (el.closest('.term-panel')) return null;
+  return el instanceof HTMLTextAreaElement || TEXT_INPUTS.has(el.type) ? el : null;
+}
+
+/** Puts text at the field's caret (replacing a selection), as if typed, and focuses it. */
+function typeIntoField(el, text) {
+  const start = el.selectionStart ?? el.value.length;
+  const end = el.selectionEnd ?? start;
+  el.focus();
+  el.setRangeText(text, start, end, 'end');
+  el.dispatchEvent(new Event('input', { bubbles: true })); // controlled fields hear it as typing
+}
+
+/**
+ * Lets branches, remote branches and tags be dragged inside the repository view
+ * (docs/DRAG_AND_DROP.md). Drops on a branch, a remote, a header, a folder or a
+ * commit go to actions.dropRef; drops on a text field or the terminal type the name.
+ */
+export function useRefDrag(rootEl, enabled, getSnap, actions, root) {
+  useEffect(() => {
+    const el = rootEl.current;
+    if (!enabled || !el) return undefined;
+    return installPointerDrag(el, {
+      bodyClass: 'ref-dragging',
+      scrollers: '.sb-scroll, .g-scroll',
+      source: (srcEl) => {
+        const S = sourceFromKey(srcEl.getAttribute('data-drag'), getSnap());
+        return S ? { data: S, label: S.name } : null;
+      },
+      target: (t, S) => {
+        const key = t.getAttribute('data-drop');
+        if (key) {
+          const snap = getSnap();
+          const T = targetFromKey(key, snap);
+          return T && canDrop(S, T, snap) ? { data: T, hint: dropHint(S, T) } : null;
+        }
+        if (t.classList.contains('term-body')) return { data: { kind: 'text', terminal: true }, hint: dropHint(S, TEXT) };
+        const field = textField(t);
+        return field ? { data: { kind: 'text', field }, hint: dropHint(S, TEXT) } : null;
+      },
+      drop: (S, T, point) => {
+        if (T.kind !== 'text') {
+          Promise.resolve(actions.dropRef(S, T, point)).catch((e) => ui.error('That didn’t work', e));
+          return;
+        }
+        const fresh = sourceFromKey(S.key, getSnap());
+        if (!fresh) return ui.toast(S.kind === 'tag' ? 'That tag no longer exists.' : 'That branch no longer exists.');
+        if (T.terminal) typeText(root, shellQuote(textFor(fresh)));
+        else typeIntoField(T.field, textFor(fresh));
+      },
+    });
+  }, [rootEl, enabled, getSnap, actions, root]);
+}
+
 function NoticeBanner({ icon, children, action }) {
   return (
     <div className="op-banner info">
@@ -692,6 +756,10 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
     if (s && s.commits.length >= s.limit) setLimit((l) => (l === s.limit ? l + PAGE : l));
   }, []);
 
+  const repoRef = useRef(null);
+  const getSnap = useCallback(() => snapRef.current, []);
+  useRefDrag(repoRef, !!snap, getSnap, actions, root);
+
   if (!snap) {
     if (loadError) {
       return (
@@ -726,7 +794,7 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
   };
 
   return (
-    <div className="repo">
+    <div className="repo" ref={repoRef}>
       <Toolbar
         root={root}
         snap={snap}

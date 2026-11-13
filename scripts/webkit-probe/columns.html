@@ -1,0 +1,43 @@
+<!doctype html>
+<!-- The graph header and both panel dividers as RepoView.jsx and Graph.jsx draw them
+     (sidebar 200 px, details panel 260 px, every optional column shown), with the
+     real stylesheet. Checked by columns.js; see docs/COLUMN_RESIZE_HIGHLIGHT.md. -->
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="../../ui/styles.css" />
+    <style>
+      html,
+      body {
+        width: 1000px;
+        height: 160px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="repo" style="height: 160px">
+      <div class="repo-main">
+        <div class="sidebar" style="width: 200px"></div>
+        <div class="resizer left"></div>
+        <div class="center">
+          <div class="center-main">
+            <div class="graph">
+              <div class="g-header" style="padding-right: 30px">
+                <div class="g-col-title g-refs-title" style="width: 184px"><span class="g-col-label">Branch / Tag</span><div class="col-resize left" data-col="refs"></div></div>
+                <div class="g-col-title g-graph-title" style="width: 68px"><span class="g-col-label">Graph</span><div class="col-resize left" data-col="graph"></div></div>
+                <div class="g-col-title g-msg-title"><span class="g-col-label">Commit message</span><div class="g-search"><input placeholder="Search" /></div></div>
+                <div class="g-col-title g-author-title" style="width: 140px"><span class="g-col-label">Author</span><div class="col-resize right" data-col="author"></div></div>
+                <div class="g-col-title g-date-title" style="width: 112px"><span class="g-col-label">Date</span><div class="col-resize right" data-col="date"></div></div>
+                <div class="g-col-title g-sha-title" style="width: 76px"><span class="g-col-label">SHA</span><div class="col-resize right" data-col="sha"></div></div>
+              </div>
+              <div class="g-scroll"><div class="g-inner" style="height: 64px"></div></div>
+            </div>
+          </div>
+        </div>
+        <div class="resizer right"></div>
+        <div class="panel" style="width: 260px"></div>
+      </div>
+    </div>
+    <script src="columns.js"></script>
+  </body>
+</html>

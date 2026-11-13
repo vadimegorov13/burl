@@ -1,5 +1,5 @@
 import { MARK } from '../lib/mark.js';
-import React, { useCallback, useRef } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { initials, colorFor, splitPath, STATUS_INFO } from '../lib/format.js';
 import { avatarUrl, useAvatarVersion } from '../avatars.js';
 import { isLightColor } from '../theme.js';
@@ -191,6 +191,7 @@ export function PathLabel({ path, origPath }) {
  * past `min` folds the pane away (onCollapse(true)); double-click toggles.
  */
 export function Resizer({ side = 'left', width, min, max, collapsed = false, onChange, onCollapse, title }) {
+  const [dragging, setDragging] = useState(false);
   const onDown = (e) => {
     if (e.button !== 0) return;
     e.preventDefault();
@@ -217,14 +218,17 @@ export function Resizer({ side = 'left', width, min, max, collapsed = false, onC
       window.removeEventListener('mousemove', move);
       window.removeEventListener('mouseup', up);
       document.body.classList.remove('resizing');
+      setDragging(false);
     };
+    // body.resizing only holds the cursor; the highlight follows this handle's `dragging` class.
     document.body.classList.add('resizing');
+    setDragging(true);
     window.addEventListener('mousemove', move);
     window.addEventListener('mouseup', up);
   };
   return (
     <div
-      className={`resizer ${side}${collapsed ? ' collapsed' : ''}`}
+      className={`resizer ${side}${collapsed ? ' collapsed' : ''}${dragging ? ' dragging' : ''}`}
       onMouseDown={onDown}
       onDoubleClick={() => onCollapse && onCollapse(!collapsed)}
       title={title || (collapsed ? 'Drag or double-click to show' : 'Drag to resize · double-click to hide')}

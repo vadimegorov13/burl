@@ -2,6 +2,7 @@ import { git, app, on, popupMenu } from './api.js';
 import { ui } from './ui.js';
 import { shortHash } from './lib/format.js';
 import { hostFor } from './lib/hosting.js';
+import { sourceFromKey, targetFromKey, canDrop, relationTarget, relationRefs, dropMenu, menuInfo, leafOf } from './lib/refDrop.js';
 import { RebaseDialog, ReflogDialog, SearchDialog } from './components/Dialogs.jsx';
 
 // ------------------------------------------------------------ undo journal
@@ -464,28 +465,39 @@ export function createActions(getCtx) {
     });
   }
 
-  async function checkoutWithStashOffer(label, fn) {
-    const prev = ctx().snap?.branch || headNow();
-    const undo = prev ? { label: label.replace(/^Checkout/, 'checkout of'), fn: () => git.checkout(root(), prev) } : null;
+  // Runs fn; when uncommitted changes are in the way of a switch, a merge or a
+  // rebase, offers to stash them and run it again (with the same undo entry).
+  const IN_THE_WAY = /would be overwritten|commit your changes or stash them|cannot rebase: You have unstaged changes|Your index contains uncommitted changes/i;
+  function withStashOffer(label, fn, opts = {}, words = {}) {
+    const again = () =>
+      run(
+        label,
+        async () => {
+          await git.stashSave(root(), `Auto-stash before ${label.toLowerCase()}`);
+          return fn();
+        },
+        opts,
+      );
     return run(label, fn, {
-      undo,
+      ...opts,
       onError: async (e) => {
-        if (/would be overwritten|commit your changes or stash them/i.test(`${e.message}\n${e.stderr}`)) {
+        if (IN_THE_WAY.test(`${e.message}\n${e.stderr}`)) {
           const ok = await ui.confirm({
             title: 'You have uncommitted changes',
-            message: 'Some of your changes would be overwritten by switching. Stash them first? You can pop the stash afterwards.',
-            confirmLabel: 'Stash and switch',
+            message: words.message || 'Stash them first? You can pop the stash afterwards.',
+            confirmLabel: words.confirm || 'Stash and continue',
           });
-          if (!ok) return true;
-          return () =>
-            run(label, async () => {
-              await git.stashSave(root(), `Auto-stash before ${label.toLowerCase()}`);
-              return fn();
-            });
+          return ok ? again : true;
         }
-        return null;
+        return opts.onError ? opts.onError(e) : null;
       },
     });
+  }
+
+  function checkoutWithStashOffer(label, fn) {
+    const prev = ctx().snap?.branch || headNow();
+    const undo = prev ? { label: label.replace(/^Checkout/, 'checkout of'), fn: () => git.checkout(root(), prev) } : null;
+    return withStashOffer(label, fn, { undo }, { message: 'Some of your changes would be overwritten by switching. Stash them first? You can pop the stash afterwards.', confirm: 'Stash and switch' });
   }
 
   function checkout(pill) {
@@ -549,37 +561,241 @@ export function createActions(getCtx) {
     return run(`Rebase onto ${onto}`, () => git.rebase(root(), onto), { success: `Rebased onto ${onto}`, undo: backTo(`rebase onto ${onto}`, before) });
   };
 
-  // Drag a branch pill onto another branch pill.
-  async function dropRef(src, target) {
+  // ------------------------------------------------------------ dragging branches (docs/DRAG_AND_DROP.md)
+
+  /** Each remote's web host, by remote name. */
+  function hostsByRemote() {
+    const out = {};
+    for (const [name, url] of Object.entries(ctx().snap.remoteUrls || {})) {
+      const h = hostFor(url);
+      if (h) out[name] = h;
+    }
+    return out;
+  }
+
+  const gone = (d) => ((d && (d.kind || String(d.key).split(':')[0])) === 'tag' ? 'That tag no longer exists.' : 'That branch no longer exists.');
+
+  /**
+   * A branch, remote branch or tag (S) was dropped on T at `point`: look both up
+   * again, count the commits between them, offer the menu of section 6 and run the pick.
+   */
+  async function dropRef(src, tgt, point) {
     const s = ctx().snap;
-    if (!s || src.name === target.name) return;
-    if (target.kind !== 'local') {
-      ui.toast('Drop onto a local branch to merge or rebase it.');
-      return;
+    if (!s) return null;
+    const S = sourceFromKey(src && src.key, s);
+    if (!S) return ui.toast(gone(src));
+    const T = targetFromKey(tgt && tgt.key, s);
+    if (!T) return ui.toast(gone(tgt));
+    if (!canDrop(S, T, s)) return null;
+    const R = relationTarget(S, T, s);
+    let rel = { ahead: 0, behind: 0 };
+    if (R) {
+      try {
+        rel = await git.relation(root(), ...relationRefs(S, R));
+      } catch (e) {
+        ui.error('Couldn’t compare them', e);
+        return null;
+      }
     }
-    const srcRef = src.kind === 'tag' ? `refs/tags/${src.name}` : src.name;
-    const T = target.name;
-    const canFf = await git.isAncestor(root(), `refs/heads/${T}`, srcRef).catch(() => false);
-    const choices = [];
-    if (canFf) choices.push({ id: 'ff', label: `Fast-forward ${T} to ${src.name}`, primary: true });
-    choices.push({ id: 'merge', label: `Merge ${src.name} into ${T}`, primary: !canFf });
-    choices.push({ id: 'rebase', label: `Rebase ${T} onto ${src.name}` });
-    const choice = await ui.choose({ title: `${src.name} → ${T}`, message: target.isHead ? null : `${T} will be checked out first if needed.`, choices, vertical: true });
-    if (!choice) return;
-    if (choice === 'ff') {
-      if (target.isHead) return run('Fast-forward', () => git.merge(root(), srcRef, { ffOnly: true }), { success: `Fast-forwarded ${T}` });
-      return run('Fast-forward', () => git.fastForward(root(), T, srcRef), { success: `Fast-forwarded ${T}` });
-    }
-    if (choice === 'merge') {
-      return run(`Merge ${src.name}`, async () => {
-        if (!target.isHead) await git.checkout(root(), T);
-        return git.merge(root(), srcRef);
-      }, { success: `Merged ${src.name} into ${T}` });
-    }
-    if (choice === 'rebase') {
-      return run(`Rebase ${T}`, () => git.rebase(root(), srcRef, target.isHead ? undefined : T), { success: `Rebased ${T} onto ${src.name}` });
+    const m = dropMenu(S, T, menuInfo(ctx().snap, rel, hostsByRemote()));
+    if (!m.items.length) return ui.toast(m.note || 'Nothing to do there.');
+    const id = await popupMenu([{ header: true, plain: true, label: m.title }, ...(m.note ? [{ note: true, label: m.note }] : []), { type: 'separator' }, ...m.items], point);
+    if (!id) return null;
+    const item = m.items.flatMap((it) => [it, ...(it.submenu || [])]).find((it) => it.id === id) || {};
+    return runDrop(id, item, S, m.target, rel);
+  }
+
+  const isCurrent = (name) => (ctx().snap?.branch || null) === name;
+  const revOf = (d) => d.full || d.hash; // what git gets: full ref names stay unambiguous
+
+  function runDrop(id, item, S, T, rel) {
+    switch (id) {
+      case 'ff-target': return fastForwardDrop(T, S);
+      case 'ff-source': return fastForwardDrop(S, T);
+      case 'merge': return mergeDrop(T, S, {});
+      case 'merge-noff': return mergeDrop(T, S, { noFf: true });
+      case 'merge-squash': return mergeDrop(T, S, { squash: true });
+      case 'merge-into-source': return mergeDrop(S, T, {});
+      case 'rebase-target': return rebaseDrop(T, S);
+      case 'rebase-source': return rebaseDrop(S, T);
+      case 'irebase-source': return rebaseDrop(S, T, { edit: true });
+      case 'reset-target': return resetDrop(T, S, rel.behind);
+      case 'reset-source': return resetDrop(S, T, rel.ahead);
+      case 'push': return pushDrop(S, T.remote, T.short);
+      case 'push-target': return pushDrop(T, S.remote, S.short);
+      case 'push-force': return forcePushDrop(S, T, rel.behind);
+      case 'publish': return pushDrop(S, T.name, S.name);
+      case 'push-tag': return run('Push tag', () => git.pushTag(root(), T.name, S.name), { network: true, success: `Pushed ${S.name} to ${T.name}` });
+      case 'track': return trackDrop(item.x, item.x === S.name ? T.name : S.name);
+      case 'checkout-remote': return checkout({ kind: 'remote', name: S.name, remote: S.remote, short: S.short });
+      case 'branch-here': return branchHere(S);
+      case 'branch-new': return createBranch(S.hash, S.kind === 'local' ? `${S.name}-copy` : S.kind === 'remote' ? S.short : '');
+      case 'move-root': return renameDrop(S.name, leafOf(S.name));
+      case 'move-folder': return renameDrop(S.name, `${T.path}/${leafOf(S.name)}`);
+      case 'tag-new': return createTag(S.hash);
+      case 'worktree': return worktreeAdd(S.name);
+      case 'compare': return ctx().select({ type: 'compare', a: T.hash, b: S.hash }); // what S has that T doesn't
+      case 'pr': return item.url ? app.openExternal(item.url) : null;
+      default: return null;
     }
   }
+
+  // X moves forward to O. Checked out: a fast-forward-only merge. Otherwise the branch is moved and the files stay.
+  function fastForwardDrop(X, O) {
+    const label = `fast-forward of ${X.name}`;
+    if (isCurrent(X.name)) {
+      const before = headNow();
+      return withStashOffer(`Fast-forward ${X.name}`, () => git.merge(root(), revOf(O), { ffOnly: true }), { success: `Fast-forwarded ${X.name}`, undo: backTo(label, before) });
+    }
+    const before = X.hash;
+    return run(`Fast-forward ${X.name}`, () => git.fastForward(root(), X.name, revOf(O)), {
+      success: `Fast-forwarded ${X.name}`,
+      undo: { label, fn: () => git.moveBranch(root(), X.name, before), anyHead: true },
+    });
+  }
+
+  // O merged into X, switching to X first when it isn't checked out.
+  function mergeDrop(X, O, opts) {
+    const prev = ctx().snap?.branch || headNow();
+    const switching = !isCurrent(X.name);
+    const before = X.hash;
+    return withStashOffer(
+      opts.squash ? `Squash-merge ${O.name}` : `Merge ${O.name}`,
+      async () => {
+        if (switching) await git.checkout(root(), X.name);
+        return git.merge(root(), revOf(O), opts);
+      },
+      {
+        success: opts.squash ? `Changes from ${O.name} are staged on ${X.name}; commit them to finish` : `Merged ${O.name} into ${X.name}`,
+        // a squash commits nothing, so there is nothing to undo
+        undo: opts.squash
+          ? null
+          : () => {
+              const moved = headNow() !== before;
+              if (!moved && !switching) return null;
+              return {
+                label: `merge of ${O.name} into ${X.name}`,
+                fn: async () => {
+                  if (moved) await git.reset(root(), before, 'keep');
+                  if (switching && prev) await git.checkout(root(), prev);
+                },
+              };
+            },
+      },
+    );
+  }
+
+  // Asks first when X is already on its remote and the rebase would rewrite commits that are there.
+  async function confirmPushedRebase(X, O) {
+    const s = ctx().snap;
+    const b = s.refs.local.find((l) => l.name === X.name);
+    const up = b && b.upstream && !b.gone ? s.refs.remote.find((r) => r.name === b.upstream) : null;
+    if (!up) return true;
+    const rel = await git.relation(root(), `refs/remotes/${up.name}`, revOf(O)).catch(() => null);
+    if (!rel || !(rel.ahead > 0)) return true;
+    return ui.confirm({
+      title: 'Rebase a pushed branch?',
+      message: `${X.name} is already on ${up.remote} (${up.name}). Rebasing rewrites its commits, so afterwards you’ll need to force push, which replaces the branch for everyone using it.`,
+      confirmLabel: 'Rebase',
+      danger: true,
+    });
+  }
+
+  // X replayed onto O (git switches to X when it isn't checked out). `edit`: then open the interactive rebase on X's commits.
+  async function rebaseDrop(X, O, { edit = false } = {}) {
+    if (!(await confirmPushedRebase(X, O))) return null;
+    const prev = ctx().snap?.branch || headNow();
+    const switching = !isCurrent(X.name);
+    const before = X.hash;
+    const r = await withStashOffer(`Rebase ${X.name}`, () => (switching ? git.rebase(root(), revOf(O), X.name) : git.rebase(root(), revOf(O))), {
+      success: `Rebased ${X.name} onto ${O.name}`,
+      undo: {
+        label: `rebase of ${X.name} onto ${O.name}`,
+        fn: async () => {
+          await git.reset(root(), before, 'keep');
+          if (switching && prev) await git.checkout(root(), prev);
+        },
+      },
+    });
+    if (!edit || !r || r.conflicts || r.paused) return r;
+    const chain = historyInfo().chain; // newest first, from HEAD (now X) back to the last merge
+    const i = chain.indexOf(O.hash);
+    if (i <= 0) return ui.toast('Rebased. Right-click a commit and choose Interactive rebase to edit them.', { timeout: 6000 });
+    return interactiveRebase(chain[i - 1]);
+  }
+
+  async function resetDrop(X, O, n) {
+    const current = isCurrent(X.name);
+    const lose = n > 0 ? ` ${n === 1 ? `1 commit that is on ${X.name} but not on ${O.name}` : `${n} commits that are on ${X.name} but not on ${O.name}`} will no longer be on it.` : '';
+    const message = current
+      ? `${X.name} will point at the same commit as ${O.name} and your files change to match.${lose} Uncommitted changes are kept; if they would be overwritten, nothing happens and Burl says so. You can undo this.`
+      : `${X.name} will point at the same commit as ${O.name}.${lose} Your files don’t change, because ${X.name} isn’t checked out. You can undo this.`;
+    if (!(await ui.confirm({ title: `Reset ${X.name} to ${O.name}?`, message, confirmLabel: `Reset ${X.name}`, danger: n > 0 }))) return null;
+    const before = X.hash;
+    const label = `reset of ${X.name} to ${O.name}`;
+    if (current) {
+      return run(`Reset ${X.name}`, () => git.reset(root(), O.hash, 'keep'), {
+        success: `Reset ${X.name} to ${O.name}`,
+        undo: backTo(label, before),
+        onError: async (e) => {
+          if (!/not uptodate|cannot merge|would be overwritten/i.test(`${e.message}\n${e.stderr}`)) return null;
+          ui.error('Nothing was reset', { message: `Your uncommitted changes would be overwritten, so ${X.name} wasn’t moved. Commit or stash them, then try again.`, stderr: e.stderr });
+          return true;
+        },
+      });
+    }
+    return run(`Reset ${X.name}`, () => git.moveBranch(root(), X.name, O.hash), {
+      success: `Reset ${X.name} to ${O.name}`,
+      undo: { label, fn: () => git.moveBranch(root(), X.name, before), anyHead: true },
+    });
+  }
+
+  // A push can't be taken back from Burl, so there is no undo entry.
+  const remoteMoved = async (e) => {
+    if (!/\[rejected\]|non-fast-forward|fetch first|stale info/i.test(e.stderr || '')) return null;
+    const choice = await ui.choose({ title: 'Push was rejected', message: 'The remote has changed since your last fetch.', choices: [{ id: 'fetch', label: 'Fetch', primary: true }] });
+    return choice === 'fetch' ? () => fetch() : true;
+  };
+
+  function pushDrop(local, remote, remoteBranch, { force = false } = {}) {
+    return run(force ? 'Force push' : 'Push', () => git.pushBranch(root(), remote, local.name, remoteBranch, { force, setUpstream: !local.upstream }), {
+      network: true,
+      success: `Pushed ${local.name} to ${remote}/${remoteBranch}`,
+      onError: remoteMoved,
+    });
+  }
+
+  async function forcePushDrop(S, T, b) {
+    const ok = await ui.confirm({
+      title: `Force push ${S.name} to ${T.name}?`,
+      message: `${T.name} has ${b === 1 ? '1 commit' : `${b} commits`} that ${S.name} doesn’t. They’ll be removed from ${T.name} for everyone. Burl refuses if someone has pushed since your last fetch. This can’t be undone from Burl.`,
+      confirmLabel: 'Force push',
+      danger: true,
+    });
+    return ok ? pushDrop(S, T.remote, T.short, { force: true }) : null;
+  }
+
+  function trackDrop(x, upstream) {
+    const prev = ctx().snap.refs.local.find((b) => b.name === x)?.upstream || null;
+    return run('Track', () => git.setUpstream(root(), x, upstream), {
+      success: `${x} now tracks ${upstream}`,
+      undo: { label: `${x} tracking ${upstream}`, fn: () => git.setUpstream(root(), x, prev), anyHead: true },
+    });
+  }
+
+  function branchHere(S) {
+    const x = S.short;
+    return run('Create branch', async () => {
+      await git.createBranch(root(), x, S.full, false);
+      await git.setUpstream(root(), x, S.name);
+    }, {
+      success: `Created ${x} tracking ${S.name}`,
+      undo: { label: `new branch ${x}`, fn: () => git.deleteBranch(root(), x, true), anyHead: true },
+    });
+  }
+
+  const renameDrop = (old, next) =>
+    run('Rename branch', () => git.renameBranch(root(), old, next), { success: `Renamed to ${next}`, undo: { label: `rename to ${next}`, fn: () => git.renameBranch(root(), next, old), anyHead: true } });
 
   // ------------------------------------------------------------ commits
 
