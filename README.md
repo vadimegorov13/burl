@@ -7,6 +7,7 @@ Burl is a [Tauri](https://tauri.app) app: the back end is Rust (`src-tauri/`), t
 ## What it does
 
 - **Commit graph**: lanes in each branch's colour, avatars (GitHub, then Gravatar), branch/tag/remote pills, ahead/behind, resizable columns. Hide a branch or solo one. Select several commits to cherry-pick, revert, squash, drop, compare or save as a patch.
+- **Drag branches**: drop a branch, remote branch or tag (from the sidebar or the graph) on another branch, a remote, a commit, a sidebar header or folder, and a menu offers what can happen between them: fast-forward, merge, rebase, reset, push, track, compare, open a pull request, rename, new branch, tag or worktree. Whatever moves or renames a branch can be undone; a push can't. Drop it on a text field or the terminal to type its name.
 - **Changes**: stage files, hunks or single lines; discard them (undoable); unified or split diffs with syntax colours; ignore whitespace; image diffs (side by side, swipe, onion skin); binary and Git LFS sizes. Commit with amend, co-authors, sign-off, or skipping hooks once.
 - **Conflicts**: a conflict editor that shows each conflict's two sides (and the original, with zdiff3), named after the branches. Take one, both in either order, or write your own; deleted-versus-changed files too. Abort, skip or continue from the banner (merge, rebase, cherry-pick, revert, `git am`).
 - **Undo**: the toolbar's Undo takes back Burl's last action: commits, amends, checkouts, resets, merges, rebases, cherry-picks, reverts, squash/drop/reword/move, new/deleted/renamed branches, tags, stashes, and discarded or restored files. **Undo History** (the reflog) goes back to any earlier point.
@@ -23,6 +24,7 @@ make doctor     # checks the tools
 make setup      # npm install + the Intel and Apple silicon Rust targets
 make dev        # run from source
 make test       # interface tests (node) and Rust tests (cargo)
+make probe      # checks in a hidden WebKit view (column highlights, dragging); macOS, needs swiftc
 make app        # the universal release Burl.app
 make install    # build it and put it in /Applications (quits and reopens Burl)
 ```
@@ -40,7 +42,7 @@ make install    # build it and put it in /Applications (quits and reopens Burl)
 | `src-tauri/src/{pty,watch,github,avatars,editors,scan,settings,updates,menu,platform}.rs` | Terminal, file watching, GitHub account, pictures, editors, folder scanning, settings, updates, menu bar, macOS window details |
 | `src-tauri/tests/git.rs` | The git layer against real repositories |
 | `ui/src/` | The interface (React). `bridge.js` connects it to the Rust side |
-| `scripts/` | Build, install, release, beta keys, the test driver, the icon |
+| `scripts/` | Build, install, release, beta keys, the test driver, the hidden-WebKit probe (`webkit-probe/`), the icon |
 
 Settings live in `~/Library/Application Support/Burl` (moved over from Arbor, the app's earlier name, on first launch).
 

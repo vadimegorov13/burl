@@ -5,36 +5,16 @@ import { app, popupMenu } from '../api.js';
 import { ui } from '../ui.js';
 import { Icon } from './common.jsx';
 
-const DRAG_TYPE = 'application/x-burl-ref';
+// Branches, remote branches and tags are dragged with the pointer engine that
+// RepoView installs (lib/pointerDrag.js): rows carry their keys in data-drag /
+// data-drop, and collapsed headers and folded folders data-spring, so holding
+// a drag over them opens them (docs/DRAG_AND_DROP.md).
+export const refKeys = (key) => ({ 'data-drag': key, 'data-drop': key });
 
-export function dragProps(pill, actions) {
-  return {
-    draggable: pill.kind !== 'head',
-    onDragStart: (e) => {
-      e.dataTransfer.setData(DRAG_TYPE, JSON.stringify(pill));
-      e.dataTransfer.effectAllowed = 'move';
-    },
-    onDragOver: (e) => {
-      if (pill.kind === 'local' && e.dataTransfer.types.includes(DRAG_TYPE)) {
-        e.preventDefault();
-        e.currentTarget.classList.add('drop-target');
-      }
-    },
-    onDragLeave: (e) => e.currentTarget.classList.remove('drop-target'),
-    onDrop: (e) => {
-      e.currentTarget.classList.remove('drop-target');
-      const raw = e.dataTransfer.getData(DRAG_TYPE);
-      if (!raw) return;
-      e.preventDefault();
-      actions.dropRef(JSON.parse(raw), pill);
-    },
-  };
-}
-
-function Section({ id, title, icon, count, collapsed, onToggle, extra, children }) {
+function Section({ id, title, icon, count, collapsed, onToggle, extra, children, drop }) {
   return (
     <div className="sb-section">
-      <div className="sb-head" onClick={() => onToggle(id)}>
+      <div className="sb-head" onClick={() => onToggle(id)} data-drop={drop} data-spring={collapsed ? `section:${id}` : undefined}>
         <Icon name={collapsed ? 'chevronRight' : 'chevronDown'} size={12} className="sb-caret" />
         <Icon name={icon} size={14} />
         <span className="sb-title">{title}</span>
@@ -50,7 +30,7 @@ function Section({ id, title, icon, count, collapsed, onToggle, extra, children 
   );
 }
 
-function Tree({ node, depth, folded, toggleFold, keyPrefix, renderItem, forceOpen, onFolderMenu }) {
+function Tree({ node, depth, folded, toggleFold, keyPrefix, renderItem, forceOpen, onFolderMenu, folderDrop = false }) {
   const folders = [...node.folders.values()].sort((a, b) => a.name.localeCompare(b.name));
   const items = [...node.items].sort((a, b) => a.leaf.localeCompare(b.leaf));
   return (
@@ -65,13 +45,24 @@ function Tree({ node, depth, folded, toggleFold, keyPrefix, renderItem, forceOpe
               style={{ paddingLeft: 10 + depth * 14 }}
               onClick={() => toggleFold(key)}
               onContextMenu={onFolderMenu ? (e) => onFolderMenu(e, f, depth) : undefined}
+              data-drop={folderDrop ? `folder:${f.path}` : undefined}
+              data-spring={isFolded ? `fold:${key}` : undefined}
             >
               <Icon name={isFolded ? 'chevronRight' : 'chevronDown'} size={11} className="sb-caret" />
               <Icon name="folder" size={13} />
               <span className="sb-name">{f.name}</span>
             </div>
             {!isFolded && (
-              <Tree node={f} depth={depth + 1} folded={folded} toggleFold={toggleFold} keyPrefix={keyPrefix} renderItem={renderItem} forceOpen={forceOpen} />
+              <Tree
+                node={f}
+                depth={depth + 1}
+                folded={folded}
+                toggleFold={toggleFold}
+                keyPrefix={keyPrefix}
+                renderItem={renderItem}
+                forceOpen={forceOpen}
+                folderDrop={folderDrop}
+              />
             )}
           </React.Fragment>
         );
@@ -162,7 +153,7 @@ export default function Sidebar({ width, snap, actions, selection, onSelectCommi
           e.preventDefault();
           actions.refMenu(pill);
         }}
-        {...dragProps(pill, actions)}
+        {...refKeys(`local:${b.name}`)}
       >
         <LaneDot color={colorOf(b.hash)} head={b.isHead} />
         <span className="sb-name" style={b.isHead && colorOf(b.hash) ? { color: colorOf(b.hash) } : undefined}>
@@ -204,7 +195,7 @@ export default function Sidebar({ width, snap, actions, selection, onSelectCommi
           e.preventDefault();
           actions.refMenu(pill);
         }}
-        {...dragProps(pill, actions)}
+        {...refKeys(`remote:${r.name}`)}
       >
         <LaneDot color={colorOf(r.hash)} />
         <span className="sb-name">{leaf}</span>
@@ -237,9 +228,9 @@ export default function Sidebar({ width, snap, actions, selection, onSelectCommi
         )}
       </div>
       <div className="sb-scroll">
-        <Section id="local" title="Local" icon="laptop" count={locals.length} collapsed={collapsed.has('local')} onToggle={toggle}>
+        <Section id="local" title="Local" icon="laptop" count={locals.length} collapsed={collapsed.has('local')} onToggle={toggle} drop="section:local">
           {locals.length === 0 && <div className="sb-empty">{q ? 'No matches' : 'No branches yet. Make a commit first.'}</div>}
-          <Tree node={localTree} depth={0} folded={folded} toggleFold={toggleFold} keyPrefix="local" renderItem={renderLocal} forceOpen={!!q} />
+          <Tree node={localTree} depth={0} folded={folded} toggleFold={toggleFold} keyPrefix="local" renderItem={renderLocal} forceOpen={!!q} folderDrop />
         </Section>
         <Section
           id="remote"
@@ -275,6 +266,8 @@ export default function Sidebar({ width, snap, actions, selection, onSelectCommi
                     e.preventDefault();
                     remoteMenu(name);
                   }}
+                  data-drop={`remote-host:${name}`}
+                  data-spring={isFolded ? `fold:${key}` : undefined}
                 >
                   <Icon name={isFolded ? 'chevronRight' : 'chevronDown'} size={11} className="sb-caret" />
                   <Icon name="cloud" size={13} />
@@ -295,7 +288,7 @@ export default function Sidebar({ width, snap, actions, selection, onSelectCommi
             );
           })}
         </Section>
-        <Section id="tags" title="Tags" icon="tag" count={tags.length} collapsed={collapsed.has('tags')} onToggle={toggle}>
+        <Section id="tags" title="Tags" icon="tag" count={tags.length} collapsed={collapsed.has('tags')} onToggle={toggle} drop="section:tags">
           {tags.length === 0 && <div className="sb-empty">No tags</div>}
           {tags.map((t) => {
             const pill = { kind: 'tag', name: t.name, ref: t };
@@ -310,7 +303,7 @@ export default function Sidebar({ width, snap, actions, selection, onSelectCommi
                   e.preventDefault();
                   actions.refMenu(pill);
                 }}
-                {...dragProps(pill, actions)}
+                {...refKeys(`tag:${t.name}`)}
               >
                 <LaneDot color={colorOf(t.hash)} />
                 <span className="sb-name">{t.name}</span>
@@ -346,6 +339,7 @@ export default function Sidebar({ width, snap, actions, selection, onSelectCommi
           count={worktrees.length}
           collapsed={collapsed.has('worktrees')}
           onToggle={toggle}
+          drop="section:worktrees"
           extra={
             <button className="icon-btn" title="New worktree: another folder on another branch" onClick={() => actions.worktreeAdd()}>
               <Icon name="plus" size={13} />

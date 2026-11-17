@@ -219,13 +219,14 @@ export function SearchList({ groups, placeholder = 'Search', onPick, footer, emp
 }
 
 // ------------------------------------------------------------------ MenuList (context menus)
-// items: [{ id, label, icon?, hint?, checked?, disabled?/enabled?, danger?, submenu? } | { type: 'separator' }]
+// items: [{ id, label, icon?, hint?, checked?, disabled?/enabled?, danger?, submenu? } | { type: 'separator' }
+//         | { header: true, label, plain? } (plain keeps the label's case: names) | { note: true, label } (a dim line that wraps)]
 
 export function MenuList({ items, onPick, keyboard = true }) {
   const [active, setActive] = useState(-1);
   const [sub, setSub] = useState(null);
   const rowRefs = useRef([]);
-  const enabled = (it) => it && it.type !== 'separator' && it.enabled !== false && !it.disabled;
+  const enabled = (it) => it && it.type !== 'separator' && !it.header && !it.note && it.enabled !== false && !it.disabled;
 
   const openSub = (i) => {
     const el = rowRefs.current[i];
@@ -267,7 +268,14 @@ export function MenuList({ items, onPick, keyboard = true }) {
         if (it.type === 'separator') return <div key={`s${i}`} className="mn-sep" />;
         if (it.header) {
           return (
-            <div key={`hd${i}`} className="mn-header">
+            <div key={`hd${i}`} className={`mn-header${it.plain ? ' plain' : ''}`}>
+              {it.label}
+            </div>
+          );
+        }
+        if (it.note) {
+          return (
+            <div key={`nt${i}`} className="mn-note">
               {it.label}
             </div>
           );

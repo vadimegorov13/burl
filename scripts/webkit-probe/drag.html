@@ -1,0 +1,71 @@
+<!doctype html>
+<!-- Sources and targets for the drag engine (ui/src/lib/pointerDrag.js), with the real
+     stylesheet for the drag image and cursor. drag.test.js drives it with dispatched
+     mouse events; `make probe` bundles that into dist/probe/drag.bundle.js. -->
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="../../ui/styles.css" />
+    <style>
+      html,
+      body {
+        width: 1000px;
+        height: 700px;
+      }
+      #app {
+        position: absolute;
+        inset: 0;
+      }
+      .t-list {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 300px;
+        height: 240px;
+        overflow: auto;
+      }
+      .t-list > div,
+      .t-row {
+        position: relative;
+        height: 30px;
+        line-height: 30px;
+        padding-left: 10px;
+      }
+      #eye {
+        position: absolute;
+        right: 6px;
+        top: 5px;
+        height: 20px;
+      }
+      .t-graph {
+        position: absolute;
+        left: 320px;
+        top: 0;
+        width: 400px;
+        height: 240px;
+      }
+      .t-pill {
+        display: inline-block;
+        padding: 0 8px;
+        line-height: 20px;
+        border: 1px solid;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <div class="t-list" id="list">
+        <div id="spring" data-drop="t:head" data-spring="section:tags">Tags (collapsed)</div>
+        <div id="a" data-drag="src:a" data-drop="t:a">A<button id="eye">eye</button></div>
+        <div id="b" data-drag="src:b" data-drop="t:b">B</div>
+        <div id="c" data-drop="t:c">C</div>
+        <div id="bad" data-drop="t:bad">not a target</div>
+      </div>
+      <div class="t-graph">
+        <div class="t-row" id="row" data-drop="row:1"><span class="t-pill" id="pill" data-drag="src:p" data-drop="pill:1">pill</span> a commit</div>
+        <div class="t-row" id="row2" data-drop="row:2"><span class="t-pill" id="twin" data-drag="src:a">A, again</span> another commit</div>
+      </div>
+    </div>
+    <script src="../../dist/probe/drag.bundle.js"></script>
+  </body>
+</html>

@@ -258,11 +258,21 @@ pub fn is_ancestor(root: &Path, a: &str, b: &str) -> R<bool> {
     Ok(out_ok(root, &["merge-base", "--is-ancestor", a, b], &[0, 1])?.code == 0)
 }
 
+/// Moves a branch that isn't checked out forward to `target`. `git branch -f`
+/// (not `update-ref`) so git refuses a branch checked out in any worktree,
+/// whose files would otherwise show changes nobody made.
 pub fn fast_forward(root: &Path, branch: &str, target: &str) -> R<()> {
     if !is_ancestor(root, &format!("refs/heads/{branch}"), target)? {
         return Err(GitError::msg(format!("{branch} cannot be fast-forwarded to {target}; the branches have diverged.")));
     }
-    quiet(root, &["update-ref", "-m", &format!("burl: fast-forward to {target}"), &format!("refs/heads/{branch}"), target])
+    let hash = out(root, &["rev-parse", "--verify", "-q", &format!("{target}^{{commit}}")])?.trim().to_string();
+    move_branch(root, branch, &hash)
+}
+
+/// Points a branch that isn't checked out (here or in another worktree) at a
+/// commit. With a hash as the start point, `--no-track` leaves its upstream alone.
+pub fn move_branch(root: &Path, name: &str, hash: &str) -> R<()> {
+    quiet(root, &["branch", "-f", "--no-track", name, hash])
 }
 
 /// Points a branch at a commit (used to undo a branch deletion).
@@ -520,8 +530,12 @@ pub fn rewrite_history(root: &Path, spec: &Value) -> R<Value> {
     r
 }
 
-pub fn set_upstream(root: &Path, branch: &str, upstream: &str) -> R<()> {
-    quiet(root, &["branch", &format!("--set-upstream-to={upstream}"), branch])
+/// Sets the branch a local branch tracks; `None` stops it tracking any.
+pub fn set_upstream(root: &Path, branch: &str, upstream: Option<&str>) -> R<()> {
+    match upstream {
+        Some(u) => quiet(root, &["branch", &format!("--set-upstream-to={u}"), branch]),
+        None => quiet(root, &["branch", "--unset-upstream", branch]),
+    }
 }
 
 pub fn reset(root: &Path, hash: &str, mode: &str) -> R<()> {
@@ -713,6 +727,22 @@ pub fn push(root: &Path, opts: &Value, progress: Progress) -> R<Value> {
     args.push(format!("refs/heads/{branch}:refs/heads/{branch}"));
     run(root, &args, Opts { progress, ..Default::default() })?;
     Ok(json!({ "setUpstream": true, "remote": target }))
+}
+
+/// Pushes one local branch to a branch of any name on a remote.
+/// `opts`: `force` (with lease: refused if the remote moved since the last fetch), `setUpstream`.
+pub fn push_branch(root: &Path, remote: &str, local: &str, remote_branch: &str, opts: &Value, progress: Progress) -> R<()> {
+    let flag = |k: &str| opts.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+    let mut args: Vec<String> = vec!["push".into(), "--progress".into()];
+    if flag("force") {
+        args.push("--force-with-lease".into());
+    }
+    if flag("setUpstream") {
+        args.push("-u".into());
+    }
+    args.push(remote.into());
+    args.push(format!("refs/heads/{local}:refs/heads/{remote_branch}"));
+    run(root, &args, Opts { progress, ..Default::default() }).map(|_| ())
 }
 
 pub fn add_remote(root: &Path, name: &str, url: &str) -> R<()> {

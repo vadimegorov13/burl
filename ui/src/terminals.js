@@ -181,6 +181,15 @@ export function activeSession(root) {
   return r ? r.sessions.find((s) => s.id === r.active) || null : null;
 }
 
+/** Types text into the shell shown for `root` (as a paste, without Enter) and focuses it. */
+export function typeText(root, text) {
+  const s = activeSession(root);
+  if (!s) return false;
+  s.term.paste(text);
+  s.term.focus();
+  return true;
+}
+
 export async function refreshTitles(root) {
   const r = roots.get(root);
   if (!r || !r.sessions.length) return;

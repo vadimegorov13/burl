@@ -214,6 +214,16 @@ pub fn refs(root: &Path, remote_names: &[String]) -> R<Value> {
     Ok(parse_refs(&s, remote_names))
 }
 
+/// How two commits relate: `ahead` is how many commits `a` has that `b` doesn't,
+/// `behind` how many `b` has that `a` doesn't.
+pub fn relation(root: &Path, a: &str, b: &str) -> R<Value> {
+    let s = out(root, &["rev-list", "--left-right", "--count", &format!("{a}...{b}")])?;
+    let mut it = s.split_whitespace().map(|n| n.parse::<i64>().unwrap_or(0));
+    let ahead = it.next().unwrap_or(0);
+    let behind = it.next().unwrap_or(0);
+    Ok(json!({ "ahead": ahead, "behind": behind }))
+}
+
 pub fn stashes(root: &Path) -> R<Value> {
     let r = out_ok(root, &["stash", "list", "--format=%gd%x1f%H%x1f%at%x1f%gs%x1e"], &[0, 128])?;
     let mut list = vec![];

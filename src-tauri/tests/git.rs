@@ -591,6 +591,149 @@ fn submodules_and_worktrees() {
     assert!(!wt.exists());
 }
 
+// ---------------------------------------------------------------- dragging branches (docs/DRAG_AND_DROP.md, section 8)
+
+#[test]
+fn relation_counts_both_sides() {
+    let t = tmp();
+    let f = five(&t.0);
+    let root = &f.root;
+    sh(root, &["branch", "behind", &f.h["C"]]);
+    sh(root, &["checkout", "-q", "-b", "diverged", &f.h["C"]]);
+    write_file(root, "S.txt", "s");
+    sh(root, &["add", "-A"]);
+    sh(root, &["commit", "-q", "-m", "side"]);
+    sh(root, &["checkout", "-q", "main"]);
+    let rel = |a: &str, b: &str| read::relation(root, a, b).unwrap();
+    assert_eq!(rel("refs/heads/main", "refs/heads/behind"), json!({ "ahead": 2, "behind": 0 }), "ahead");
+    assert_eq!(rel("refs/heads/behind", "refs/heads/main"), json!({ "ahead": 0, "behind": 2 }), "behind");
+    assert_eq!(rel("refs/heads/main", "refs/heads/diverged"), json!({ "ahead": 2, "behind": 1 }), "diverged");
+    assert_eq!(rel("refs/heads/main", &f.h["E"]), json!({ "ahead": 0, "behind": 0 }), "equal");
+    sh(root, &["tag", "-a", "v1", "-m", "annotated", &f.h["B"]]);
+    assert_eq!(rel("refs/heads/main", "refs/tags/v1"), json!({ "ahead": 3, "behind": 0 }), "an annotated tag counts as its commit");
+}
+
+#[test]
+fn move_branch_keeps_upstream_and_refuses_checked_out_branches() {
+    let t = tmp();
+    let f = five(&t.0);
+    let root = &f.root;
+    sh(root, &["branch", "topic", &f.h["B"]]);
+    sh(root, &["config", "branch.topic.remote", "origin"]);
+    sh(root, &["config", "branch.topic.merge", "refs/heads/topic"]);
+    write::move_branch(root, "topic", &f.h["D"]).unwrap();
+    assert_eq!(sh(root, &["rev-parse", "topic"]), f.h["D"]);
+    assert_eq!(sh(root, &["config", "branch.topic.merge"]), "refs/heads/topic", "upstream kept");
+    write::move_branch(root, "topic", &f.h["A"]).unwrap();
+    assert_eq!(sh(root, &["rev-parse", "topic"]), f.h["A"], "moves backwards too (undo)");
+
+    let e = write::move_branch(root, "main", &f.h["A"]).unwrap_err();
+    assert!(e.message.contains("cannot force update"), "the current branch: {}", e.message);
+    assert_eq!(sh(root, &["rev-parse", "main"]), f.h["E"]);
+
+    let wt = t.0.join("five-wt");
+    sh(root, &["worktree", "add", "-q", wt.to_str().unwrap(), "topic"]);
+    let e = write::move_branch(root, "topic", &f.h["C"]).unwrap_err();
+    assert!(e.message.contains("used by worktree"), "a branch in another worktree: {}", e.message);
+    assert_eq!(sh(root, &["rev-parse", "topic"]), f.h["A"]);
+}
+
+#[test]
+fn fast_forward_refuses_other_worktrees_and_diverged_branches() {
+    let t = tmp();
+    let f = five(&t.0);
+    let root = &f.root;
+    // A branch behind main, not checked out anywhere: fast-forwards, keeps its upstream.
+    sh(root, &["branch", "behind", &f.h["C"]]);
+    sh(root, &["config", "branch.behind.remote", "origin"]);
+    sh(root, &["config", "branch.behind.merge", "refs/heads/behind"]);
+    write::fast_forward(root, "behind", "refs/heads/main").unwrap();
+    assert_eq!(sh(root, &["rev-parse", "behind"]), f.h["E"]);
+    assert_eq!(sh(root, &["config", "branch.behind.merge"]), "refs/heads/behind");
+
+    // The same branch checked out in another worktree: refused, and nothing moves.
+    write::move_branch(root, "behind", &f.h["C"]).unwrap();
+    let wt = t.0.join("five-wt");
+    sh(root, &["worktree", "add", "-q", wt.to_str().unwrap(), "behind"]);
+    let e = write::fast_forward(root, "behind", "refs/heads/main").unwrap_err();
+    assert!(e.message.contains("used by worktree"), "{}", e.message);
+    assert_eq!(sh(root, &["rev-parse", "behind"]), f.h["C"]);
+    assert_eq!(sh(&wt, &["status", "--porcelain"]), "", "the other worktree shows no changes nobody made");
+
+    // Diverged branches are still refused.
+    sh(root, &["checkout", "-q", "-b", "side", &f.h["B"]]);
+    write_file(root, "S.txt", "s");
+    sh(root, &["add", "-A"]);
+    sh(root, &["commit", "-q", "-m", "side"]);
+    sh(root, &["checkout", "-q", "main"]);
+    let e = write::fast_forward(root, "side", "refs/heads/main").unwrap_err();
+    assert!(e.message.contains("diverged"));
+}
+
+#[test]
+fn set_upstream_and_unset() {
+    let t = tmp();
+    let bare = t.0.join("remote.git");
+    sh(&t.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    let root = make_repo(&t.0, "up");
+    write_file(&root, "a.txt", "a\n");
+    sh(&root, &["add", "-A"]);
+    sh(&root, &["commit", "-q", "-m", "a"]);
+    write::add_remote(&root, "origin", bare.to_str().unwrap()).unwrap();
+    sh(&root, &["push", "-q", "origin", "main"]);
+    write::set_upstream(&root, "main", Some("origin/main")).unwrap();
+    assert_eq!(snap(&root)["upstream"], "origin/main");
+    write::set_upstream(&root, "main", None).unwrap();
+    assert!(snap(&root)["upstream"].is_null(), "null unsets it");
+}
+
+#[test]
+fn push_branch_to_another_name_with_upstream_and_force() {
+    let t = tmp();
+    let bare = t.0.join("remote.git");
+    sh(&t.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    let root = make_repo(&t.0, "pb");
+    write_file(&root, "a.txt", "a\n");
+    sh(&root, &["add", "-A"]);
+    sh(&root, &["commit", "-q", "-m", "a"]);
+    write::add_remote(&root, "origin", bare.to_str().unwrap()).unwrap();
+    let up = |r: &Path| sh(r, &["rev-parse", "--abbrev-ref", "main@{upstream}"]);
+
+    // To a differently named branch, setting the upstream.
+    let lines = std::cell::RefCell::new(vec![]);
+    let cb = |l: &str| lines.borrow_mut().push(l.to_string());
+    write::push_branch(&root, "origin", "main", "trunk", &json!({ "setUpstream": true }), Some(&cb)).unwrap();
+    assert_eq!(sh(&bare, &["rev-parse", "trunk"]), sh(&root, &["rev-parse", "main"]));
+    assert_eq!(up(&root), "origin/trunk");
+
+    // Without setUpstream the upstream stays as it was.
+    write::push_branch(&root, "origin", "main", "copy", &json!({}), None).unwrap();
+    assert_eq!(sh(&bare, &["rev-parse", "copy"]), sh(&root, &["rev-parse", "main"]));
+    assert_eq!(up(&root), "origin/trunk");
+
+    // History rewritten: a plain push is rejected, a forced one (with lease) replaces it.
+    sh(&root, &["commit", "-q", "--amend", "-m", "a, again"]);
+    let e = write::push_branch(&root, "origin", "main", "trunk", &json!({}), None).unwrap_err();
+    assert!(e.stderr.contains("rejected"), "{}", e.stderr);
+    write::push_branch(&root, "origin", "main", "trunk", &json!({ "force": true }), None).unwrap();
+    assert_eq!(sh(&bare, &["rev-parse", "trunk"]), sh(&root, &["rev-parse", "main"]));
+
+    // Someone pushed since our last fetch: the lease refuses the force push.
+    let other = t.0.join("other");
+    write::clone(bare.to_str().unwrap(), other.to_str().unwrap(), false, None).unwrap();
+    sh(&other, &["config", "user.name", "B"]);
+    sh(&other, &["config", "user.email", "b@example.com"]);
+    sh(&other, &["checkout", "-q", "-b", "trunk", "origin/trunk"]);
+    write_file(&other, "b.txt", "b\n");
+    sh(&other, &["add", "-A"]);
+    sh(&other, &["commit", "-q", "-m", "b"]);
+    sh(&other, &["push", "-q", "origin", "trunk"]);
+    sh(&root, &["commit", "-q", "--amend", "-m", "a, third time"]);
+    let e = write::push_branch(&root, "origin", "main", "trunk", &json!({ "force": true }), None).unwrap_err();
+    assert!(e.stderr.contains("stale info") || e.stderr.contains("rejected"), "{}", e.stderr);
+    assert_eq!(sh(&bare, &["rev-parse", "trunk"]), sh(&other, &["rev-parse", "trunk"]), "their commit is still there");
+}
+
 #[test]
 fn bisect_finds_the_first_bad_commit() {
     let t = tmp();
