@@ -2,8 +2,8 @@
 // always shows and takes whatever width is left.
 
 export const COLUMN_DEFS = [
-  { id: 'refs', label: 'Branch / Tag', side: 'left', min: 60 },
-  { id: 'graph', label: 'Graph', side: 'left', min: 28 },
+  { id: 'refs', label: 'Branch / Tag', side: 'left', min: 40 }, // below 92 px it folds to one tile a row
+  { id: 'graph', label: 'Graph', side: 'left', min: 32 }, // narrow lanes squeeze, then fold to one column
   { id: 'message', label: 'Commit message', flex: true },
   { id: 'author', label: 'Author', side: 'right', min: 60 },
   { id: 'date', label: 'Date', side: 'right', min: 60 },

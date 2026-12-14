@@ -35,7 +35,7 @@ The same cause broke three other HTML5 drags. Reordering tabs moved to the same 
 | Remote branch | sidebar row under a remote; pill in the graph | `remote:<remote>/<branch>` |
 | Tag | sidebar row under Tags; pill in the graph | `tag:<name>` |
 
-A graph pill that stands for a local branch and its remote twin at the same commit drags as the local branch. Pills inside the "+N" pop-up drag like any other. The `HEAD` pill of a detached checkout, stashes, worktrees, submodules and LFS patterns don't drag.
+A graph pill that stands for a local branch and its remote twin at the same commit drags as the local branch. Rows in the Branch / Tag pop-up and the tiles of a folded Branch / Tag column drag like any pill. The `HEAD` pill of a detached checkout, stashes, worktrees, submodules and LFS patterns don't drag.
 
 A drag starts when the pointer has moved 5 px with the left button down, so clicks and double-clicks (check out) are untouched. Mouse down on a button, link or field inside a row (the eye button, for one) never starts a drag.
 
@@ -64,7 +64,7 @@ When a pill sits inside a commit row, the pill wins if it is a valid target for 
 - **No valid target**: the drag image fades and loses its hint line. Dropping there does nothing.
 - **Cursor**: `grabbing` everywhere (`body.ref-dragging`). Column and panel resize handles don't light up during a drag (`docs/COLUMN_RESIZE_HIGHLIGHT.md`).
 - **Edge scrolling**: within 36 px of the top or bottom of the sidebar list or the graph, that list scrolls, faster nearer the edge. The mouse wheel also works during a drag.
-- **Spring-loading**: holding over a collapsed section header or a folded folder for 600 ms opens it. The "+N" pill pop-up opens on hover as usual.
+- **Spring-loading**: holding over a collapsed section header or a folded folder for 600 ms opens it. The Branch / Tag pop-up opens on hover as usual, and closes when a drag starts.
 - **Cancel**: Escape (the key press goes no further), the right mouse button, or the window losing focus. Releasing outside the window cancels.
 - **After a drag**, the click the browser sends on mouse up is swallowed, so nothing gets selected or toggled by accident.
 - **No text selection**: pressing on something you can drag belongs to the drag. While the button is down on a source, the browser's `selectstart` is refused (that also stops a double-click from selecting a word), any selection is cleared when the drag starts, and `body.drag-active` makes the whole page unselectable until it ends. Burl's window is WebKit on macOS and Linux, which reads only `-webkit-user-select`, so `styles.css` gives every `user-select` its prefixed twin.

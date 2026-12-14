@@ -31,6 +31,13 @@ Burl looks like a current code editor (VS Code's "Modern" themes): a calm window
 - **Git output** (the last action in the status bar, View › Git Output ⇧⌘U, or the palette) lists what Burl asked git to do, newest first: each action's commands exactly as run, how long they took, their exit codes and what git printed, with Copy. Reading the repository isn't listed, background work is marked, and passwords in URLs are hidden. It lives in memory (`src-tauri/src/git/log.rs`, the last 200 actions) and opens above the status bar, growing upwards.
 - **Updates**: the daily check puts "Update to x.y.z" in the status bar instead of a dialog; clicking it (or Check for Updates…) shows what's new with Install and Relaunch.
 
+## The graph
+
+- **No lines between rows.** A line goes across only where two commits are far apart in time, labelled with the pause ("12 hours apart"). What counts as far grows with age: a night's pause shows for this week's work, but only a long one shows for work from years back (`timeGaps` in `ui/src/lib/graphGeometry.js`).
+- **Any width works.** The graph column fits its lanes up to 260px, and narrower than that the lanes squeeze closer instead of being cut off. Below 5px between lanes it folds into one column of commits. Every commit keeps its size, avatar and lane colour, so you can always see who and which branch.
+- **The Branch / Tag column** shows the first ref and "+N". Below 92px it folds to one tile a row: the lane's colour, an icon for what the first ref is (✓ checked out, laptop local, cloud remote, tag), and a count when there are more. A column too narrow for its title shows an icon instead.
+- **Pointing at a row's Branch / Tag cell** opens a pop-up with every branch and tag on that commit, whole names and what each is ("Checked out · origin", "Local", "Remote", "Tag"). It works like the pills: double-click checks out, right-click opens the menu, and rows drag. One pill that already shows whole opens nothing.
+
 ## Moving around
 
 - **Switching repositories never shows an empty view.** Each repository's last graph and selection are kept (`memory` in `RepoView.jsx`), so its tab draws at once and refreshes behind; the graph keeps its scroll position. A repository opened for the first time keeps every card in place and only the main card waits, with a spinner that appears after a moment.

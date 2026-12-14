@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { WIP_HASH } from '../lib/graphLayout.js';
+import { laneGeometry, autoGraphWidth, timeGaps, gapLabel } from '../lib/graphGeometry.js';
 import { laneColor, hexToRgba, initials, relativeTime, formatDate, shortHash } from '../lib/format.js';
-import { commitMatches } from '../lib/refs.js';
+import { commitMatches, refKind } from '../lib/refs.js';
 import { bus } from '../api.js';
 import { ui } from '../ui.js';
 import { Icon } from './common.jsx';
@@ -13,16 +14,12 @@ import { Popover } from './Dropdown.jsx';
 import { isMod, keys } from '../platform.js';
 
 const ROW_H = 32;
-const LANE_W = 20;
 const NODE_R = 10.5;
-const PAD = 8;
-const MAX_LANES = 18;
 const GEAR_W = 30;
 const MSG_MIN = 160;
 const OVERSCAN = 12;
 const CORNER = 8;
-
-const X = (k) => PAD + k * LANE_W + LANE_W / 2;
+const REFS_FOLD = 92; // a Branch / Tag column narrower than this shows one tile a row
 
 function strokePath(ctx, color, dashed, build) {
   ctx.strokeStyle = color;
@@ -45,6 +42,7 @@ function drawGraph(canvas, rows, first, last, width, opts) {
   const theme = currentTheme();
   const BG = theme.vars['--graph-bg'];
   const RING = theme.dark ? '#ffffff' : theme.vars['--text'];
+  const { x: X, folded } = opts.geo;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, width, height);
   ctx.lineCap = 'round';
@@ -59,7 +57,7 @@ function drawGraph(canvas, rows, first, last, width, opts) {
     const cx = X(r.col);
     ctx.lineWidth = 2;
 
-    for (let k = 0; k < r.before.length; k++) {
+    for (let k = 0; k < r.before.length && !folded; k++) {
       const l = r.before[k];
       if (!l) continue;
       const color = laneColor(l.color);
@@ -86,7 +84,7 @@ function drawGraph(canvas, rows, first, last, width, opts) {
       }
     }
 
-    for (const e of r.parentEdges) {
+    for (const e of folded ? [] : r.parentEdges) {
       const color = laneColor(e.color);
       const xt = X(e.to);
       if (e.to === r.col) {
@@ -187,33 +185,51 @@ function drawGraph(canvas, rows, first, last, width, opts) {
   }
 }
 
-function RefPills({ pills, color, actions }) {
+const refIcon = (p) => (p.kind === 'head' ? 'target' : p.isHead ? 'check' : p.kind === 'local' ? 'laptop' : p.kind === 'remote' ? 'cloud' : 'tag');
+
+// What a pill, a tile or a pop-up row does when pressed: double-click checks
+// it out, right-click opens its menu, and it drags like the side bar's rows.
+const refHandlers = (p, actions) => ({
+  onDoubleClick: (e) => {
+    e.stopPropagation();
+    actions.checkout(p);
+  },
+  onContextMenu: (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    actions.refMenu(p);
+  },
+  ...(p.kind === 'head' ? {} : refKeys(`${p.kind}:${p.name}`)),
+});
+
+function RefPills({ pills, color, actions, folded }) {
   if (!pills || !pills.length) return null;
   const [first, ...rest] = pills;
-  const style = (p) => ({
-    borderColor: hexToRgba(color, 0.9),
-    background: hexToRgba(color, p.isHead ? 0.42 : 0.2),
-  });
+  if (folded) {
+    // a folded column: one tile in the lane's colour, its icon saying what the first ref is
+    return (
+      <span
+        className={`ref-tile ${first.kind}${first.isHead ? ' is-head' : ''}`}
+        style={{ borderColor: hexToRgba(color, 0.9), background: hexToRgba(color, first.isHead ? 0.5 : 0.26) }}
+        {...refHandlers(first, actions)}
+      >
+        <Icon name={refIcon(first)} size={12} strokeWidth={first.isHead ? 3 : 2.2} />
+        {rest.length > 0 && <span className="ref-tile-count">{pills.length}</span>}
+      </span>
+    );
+  }
+  // a row with several refs opens the pop-up instead of a tooltip, which says the same
   const pill = (p) => (
     <span
       key={`${p.kind}:${p.name}`}
       className={`ref-pill ${p.kind}${p.isHead ? ' is-head' : ''}`}
-      style={style(p)}
+      style={{ borderColor: hexToRgba(color, 0.9), background: hexToRgba(color, p.isHead ? 0.42 : 0.2) }}
       title={
-        p.kind === 'head'
-          ? p.name
-          : `${p.name}${p.kind === 'local' && p.remotes.length ? `  (also ${p.remotes.join(', ')})` : ''}\nDouble-click to check out · drag onto a branch, a remote or a commit for more`
+        rest.length ? undefined
+        : p.kind === 'head' ? p.name
+        : `${p.name}${p.kind === 'local' && p.remotes.length ? `  (also ${p.remotes.join(', ')})` : ''}\nDouble-click to check out · drag onto a branch, a remote or a commit for more`
       }
-      onDoubleClick={(e) => {
-        e.stopPropagation();
-        actions.checkout(p);
-      }}
-      onContextMenu={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        actions.refMenu(p);
-      }}
-      {...(p.kind === 'head' ? {} : refKeys(`${p.kind}:${p.name}`))}
+      {...refHandlers(p, actions)}
     >
       {p.isHead && p.kind !== 'head' && <Icon name="check" size={11} strokeWidth={3} />}
       {p.kind === 'local' && <Icon name="laptop" size={11} />}
@@ -226,11 +242,57 @@ function RefPills({ pills, color, actions }) {
     <div className="ref-pills">
       {pill(first)}
       {rest.length > 0 && (
-        <span className="ref-more" title={rest.map((p) => p.name).join('\n')} style={{ borderColor: hexToRgba(color, 0.6) }}>
+        <span className="ref-more" style={{ borderColor: hexToRgba(color, 0.6) }}>
           +{rest.length}
-          <span className="ref-more-pop">{rest.map(pill)}</span>
         </span>
       )}
+    </div>
+  );
+}
+
+/**
+ * Every branch and tag on a commit, opened by pointing at the row's Branch / Tag
+ * cell. It sits outside the column, so long names show whole, and each row
+ * works like the pill it stands for.
+ */
+function RefPopover({ pop, pills, actions, onSelect, onEnter, onLeave }) {
+  const ref = useRef(null);
+  const [place, setPlace] = useState(null);
+  const { rect, color } = pop;
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const h = el.offsetHeight;
+    const left = Math.max(8, Math.min(rect.left + 4, window.innerWidth - el.offsetWidth - 8));
+    // it overlaps the cell by a few pixels, so the pointer never crosses the next row on its way in
+    const below = rect.bottom - 3 + h <= window.innerHeight - 8;
+    setPlace(below ? { left, top: rect.bottom - 3 } : { left, top: Math.max(8, rect.top + 3 - h) });
+  }, [rect, pills.length]);
+  return (
+    <div
+      ref={ref}
+      className="ref-pop"
+      style={{ ...(place || { left: rect.left + 4, top: rect.bottom - 3, visibility: 'hidden' }), maxWidth: Math.min(480, window.innerWidth - 16), minWidth: Math.max(220, rect.width - 8) }}
+      onMouseEnter={onEnter}
+      onMouseLeave={onLeave}
+    >
+      <div className="ref-pop-list">
+        {pills.map((p) => (
+          <div
+            key={`${p.kind}:${p.name}`}
+            className={`ref-pop-item${p.isHead ? ' is-head' : ''}`}
+            onMouseDown={(e) => e.button === 0 && onSelect()}
+            {...refHandlers(p, actions)}
+          >
+            <span className="ref-tile small" style={{ borderColor: hexToRgba(color, 0.9), background: hexToRgba(color, p.isHead ? 0.5 : 0.26) }}>
+              <Icon name={refIcon(p)} size={11} strokeWidth={p.isHead ? 3 : 2.2} />
+            </span>
+            <span className="ref-pop-name">{p.name}</span>
+            <span className="ref-pop-kind">{refKind(p)}</span>
+          </div>
+        ))}
+      </div>
+      <div className="ref-pop-foot">Double-click to check out · right-click for more · drag onto a branch or a commit</div>
     </div>
   );
 }
@@ -322,8 +384,8 @@ export default function Graph({ scrollKey, snap, layout, refMap, selection, onSe
   const [dragCols, setDragCols] = useState(null);
   const [resizingCol, setResizingCol] = useState(null); // the column whose border is being dragged
   const rows = layout.rows;
-  const lanes = Math.min(layout.width, MAX_LANES);
-  const autoGraphW = PAD * 2 + lanes * LANE_W;
+  const lanes = layout.width;
+  const autoGraphW = autoGraphWidth(lanes);
 
   const savedCols = useMemo(() => resolveColumns(settings.columns), [settings.columns]);
   const cols = dragCols || savedCols;
@@ -334,6 +396,9 @@ export default function Graph({ scrollKey, snap, layout, refMap, selection, onSe
     date: cols.date.show ? cols.date.width : 0,
     sha: cols.sha.show ? cols.sha.width : 0,
   };
+  const geo = useMemo(() => laneGeometry(W.graph, lanes), [W.graph, lanes]);
+  const refsFolded = W.refs > 0 && W.refs < REFS_FOLD;
+  const gaps = useMemo(() => timeGaps(rows), [rows]);
   const showDesc = settings.showDescription !== false;
   const absoluteDates = settings.dateFormat === 'absolute';
 
@@ -420,9 +485,54 @@ export default function Graph({ scrollKey, snap, layout, refMap, selection, onSe
   const avatarVersion = useAvatarVersion();
   const tv = useSyncExternalStore(onThemeChange, themeVersion);
 
+  // The Branch / Tag pop-up: opens a moment after the pointer rests on a row's
+  // cell, follows it from row to row at once, and stays while the pointer is on it.
+  const [refPop, setRefPop] = useState(null); // { hash, rect, color }
+  const popTimer = useRef(0);
+  const popOpen = useRef(null);
+  popOpen.current = refPop;
+  const closeRefPop = useCallback(() => {
+    clearTimeout(popTimer.current);
+    setRefPop(null);
+  }, []);
+  const holdRefPop = () => clearTimeout(popTimer.current);
+  const leaveRefPop = () => {
+    clearTimeout(popTimer.current);
+    popTimer.current = setTimeout(() => setRefPop(null), 180);
+  };
+  const enterRefs = (r, color, e) => {
+    const pills = refMap.get(r.hash);
+    const cell = e.currentTarget;
+    clearTimeout(popTimer.current);
+    if (!pills || document.body.classList.contains('drag-active')) return leaveRefPop();
+    // one ref that shows whole needs no pop-up
+    const name = cell.querySelector('.ref-name');
+    if (pills.length < 2 && name && name.scrollWidth <= name.clientWidth) return leaveRefPop();
+    const open = () => setRefPop({ hash: r.hash, rect: cell.getBoundingClientRect(), color });
+    if (popOpen.current) open();
+    else popTimer.current = setTimeout(open, 140);
+  };
+  useEffect(() => () => clearTimeout(popTimer.current), []);
+  useEffect(() => {
+    if (!refPop) return undefined;
+    // a drag that starts from the pop-up (or anywhere) closes it
+    const mo = new MutationObserver(() => document.body.classList.contains('drag-active') && closeRefPop());
+    mo.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+    window.addEventListener('blur', closeRefPop);
+    window.addEventListener('resize', closeRefPop);
+    return () => {
+      mo.disconnect();
+      window.removeEventListener('blur', closeRefPop);
+      window.removeEventListener('resize', closeRefPop);
+    };
+  }, [refPop, closeRefPop]);
+  useEffect(() => {
+    if (hidden) closeRefPop();
+  }, [hidden, closeRefPop]);
+
   useLayoutEffect(() => {
-    if (canvasRef.current && !hidden && W.graph > 0) drawGraph(canvasRef.current, rows, first, last, W.graph, { selectedSet, matchSet, refMap });
-  }, [rows, first, last, W.graph, selectedSet, matchSet, refMap, hidden, avatarVersion, tv]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (canvasRef.current && !hidden && W.graph > 0) drawGraph(canvasRef.current, rows, first, last, W.graph, { selectedSet, matchSet, refMap, geo });
+  }, [rows, first, last, W.graph, geo, selectedSet, matchSet, refMap, hidden, avatarVersion, tv]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const ensureVisible = useCallback((i, center = false) => {
     const el = scrollRef.current;
@@ -498,6 +608,7 @@ export default function Graph({ scrollKey, snap, layout, refMap, selection, onSe
 
   const onScroll = (e) => {
     const el = e.currentTarget;
+    if (popOpen.current) closeRefPop();
     setScrollTop(el.scrollTop);
     if (scrollKey) scrollMemory.set(scrollKey, el.scrollTop);
     if (el.scrollTop + el.clientHeight > rows.length * ROW_H - 40 * ROW_H) onLoadMore();
@@ -555,8 +666,13 @@ export default function Graph({ scrollKey, snap, layout, refMap, selection, onSe
         }}
       >
         {W.refs > 0 && (
-          <div className="g-refs" style={{ width: W.refs }}>
-            <RefPills pills={refMap.get(r.hash)} color={color} actions={actions} />
+          <div
+            className={`g-refs${refsFolded ? ' folded' : ''}${refPop?.hash === r.hash ? ' popped' : ''}`}
+            style={{ width: W.refs }}
+            onMouseEnter={(e) => enterRefs(r, color, e)}
+            onMouseLeave={leaveRefPop}
+          >
+            <RefPills pills={refMap.get(r.hash)} color={color} actions={actions} folded={refsFolded} />
           </div>
         )}
         {W.graph > 0 && <div className="g-graph" style={{ width: W.graph }} />}
@@ -587,11 +703,20 @@ export default function Graph({ scrollKey, snap, layout, refMap, selection, onSe
         )}
       </div>,
     );
+    if (gaps.has(i)) {
+      visible.push(
+        <div key={`gap:${r.hash}`} className="g-gap" style={{ top: i * ROW_H }}>
+          <span style={{ right: rowPad + 10 }}>{gapLabel(gaps.get(i))}</span>
+        </div>,
+      );
+    }
   }
 
+  // a column too narrow for its name shows an icon, like the folded cells under it
+  const narrowIcon = { refs: refsFolded && 'branch', graph: W.graph < 64 && 'commit' };
   const headCell = (id, label, side) => (
-    <div key={id} className={`g-col-title g-${id}-title`} style={{ width: W[id] }}>
-      <span className="g-col-label">{label}</span>
+    <div key={id} className={`g-col-title g-${id}-title${narrowIcon[id] ? ' narrow' : ''}`} style={{ width: W[id] }} title={narrowIcon[id] ? label : undefined}>
+      {narrowIcon[id] ? <Icon name={narrowIcon[id]} size={13} className="g-col-icon" /> : <span className="g-col-label">{label}</span>}
       <div
         className={`col-resize ${side}${resizingCol === id ? ' dragging' : ''}`}
         onMouseDown={startResize(id, side)}
@@ -675,6 +800,19 @@ export default function Graph({ scrollKey, snap, layout, refMap, selection, onSe
         )}
         {snap.commits.length >= snap.limit && <div className="g-more">Loading more history…</div>}
       </div>
+      {refPop && refMap.get(refPop.hash) && (
+        <RefPopover
+          pop={refPop}
+          pills={refMap.get(refPop.hash)}
+          actions={actions}
+          onSelect={() => {
+            const i = layout.index.get(refPop.hash);
+            if (i != null && rows[i]) selectRow(rows[i]);
+          }}
+          onEnter={holdRefPop}
+          onLeave={leaveRefPop}
+        />
+      )}
     </div>
   );
 }

@@ -53,3 +53,13 @@ export function commitMatches(c, q, pills) {
   if (pills && pills.some((p) => p.name.toLowerCase().includes(s))) return true;
   return false;
 }
+
+/** What a ref is, in words, for the pop-up: "Checked out · origin", "Remote", "Tag". */
+export function refKind(p) {
+  if (p.kind === 'head') return 'Checked out, no branch';
+  if (p.kind === 'tag') return 'Tag';
+  if (p.kind === 'remote') return 'Remote';
+  const remotes = [...new Set((p.remotes || []).map((r) => r.split('/')[0]))].join(', ');
+  const base = p.isHead ? 'Checked out' : 'Local';
+  return remotes ? `${base} · ${remotes}` : base;
+}

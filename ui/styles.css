@@ -1040,7 +1040,31 @@ kbd {
   right: 0;
   display: flex;
   align-items: center;
-  border-bottom: 1px solid color-mix(in srgb, var(--overlay) 2.5%, transparent);
+}
+
+/* Rows have no lines between them; a line marks a long pause between two commits. */
+.g-gap {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 0;
+  border-top: 1px solid var(--border-strong);
+  z-index: 1;
+  pointer-events: none;
+}
+
+.g-gap > span {
+  position: absolute;
+  top: -8px;
+  height: 15px;
+  line-height: 13px;
+  padding: 0 7px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--graph-bg);
+  color: var(--text-faint);
+  font-size: 10.5px;
+  white-space: nowrap;
 }
 
 .g-row:hover {
@@ -1067,6 +1091,20 @@ kbd {
   justify-content: flex-end;
   padding: 0 4px 0 8px;
   min-width: 0;
+}
+
+.g-refs.folded {
+  padding: 0 4px 0 0;
+}
+
+.g-col-title.narrow {
+  display: flex;
+  justify-content: center;
+  padding: 0;
+}
+
+.g-col-icon {
+  color: var(--text-faint);
 }
 
 .g-graph {
@@ -1169,7 +1207,6 @@ kbd {
 }
 
 .ref-more {
-  position: relative;
   flex: none;
   height: 21px;
   min-width: 24px;
@@ -1181,27 +1218,113 @@ kbd {
   font-size: 11px;
   font-weight: 700;
   color: var(--text-dim);
+  cursor: default;
 }
 
-.ref-more-pop {
-  display: none;
+.g-refs.popped .ref-more {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+
+/* A folded Branch / Tag column: one tile a row in the lane's colour. */
+.ref-tile {
+  position: relative;
+  flex: none;
+  width: 24px;
+  height: 22px;
+  border-radius: 5px;
+  border: 1px solid;
+  display: grid;
+  place-items: center;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.ref-tile.tag {
+  border-style: dashed;
+}
+
+.ref-tile.small {
+  width: 20px;
+  height: 18px;
+  border-radius: 4px;
+  cursor: inherit;
+}
+
+.ref-tile-count {
   position: absolute;
-  top: 100%;
-  right: 0;
-  z-index: 20;
-  padding: 6px;
-  margin-top: 2px;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 4px;
-  background: var(--bg-elev2);
-  border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  box-shadow: 0 10px 30px color-mix(in srgb, var(--shadow) 45%, transparent);
+  right: -5px;
+  top: -5px;
+  min-width: 13px;
+  height: 13px;
+  padding: 0 3px;
+  border-radius: 7px;
+  background: var(--text);
+  color: var(--graph-bg);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 13px;
+  text-align: center;
 }
 
-.ref-more:hover .ref-more-pop {
+/* Every branch and tag on a commit, opened by pointing at its Branch / Tag cell. */
+.ref-pop {
+  position: fixed;
+  z-index: 60;
   display: flex;
+  flex-direction: column;
+  padding: 4px;
+  border-radius: 8px;
+  background: var(--bg-pop, var(--bg-elev2));
+  border: 1px solid var(--border-pop, var(--border-strong));
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--shadow) 40%, transparent);
+  font-size: 12.5px;
+}
+
+.ref-pop-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.ref-pop-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 4px 8px 4px 5px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.ref-pop-item:hover {
+  background: var(--bg-hover);
+}
+
+.ref-pop-name {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
+}
+
+.ref-pop-kind {
+  flex: none;
+  color: var(--text-faint);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.ref-pop-foot {
+  margin-top: 4px;
+  padding: 5px 8px 3px;
+  border-top: 1px solid var(--border);
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 1.35;
 }
 
 .wip-summary {
