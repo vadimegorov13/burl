@@ -3,6 +3,7 @@ import { app, git } from '../api.js';
 import { ui } from '../ui.js';
 import { current } from '../current.js';
 import { LicencePage } from './LicencePage.jsx';
+import AccountsSettings from './Accounts.jsx';
 import { Icon, Spinner } from './common.jsx';
 import { Select, Toggle } from './Dropdown.jsx';
 import { COLUMN_DEFS, DEFAULT_COLUMNS, resolveColumns } from '../lib/columns.js';
@@ -11,7 +12,7 @@ import { THEMES, ACCENTS, derive, findTheme, currentTheme } from '../theme.js';
 const SECTIONS = [
   { id: 'appearance', label: 'Appearance', icon: 'edit' },
   { id: 'general', label: 'General', icon: 'gear' },
-  { id: 'github', label: 'GitHub', icon: 'github' },
+  { id: 'accounts', label: 'Accounts', icon: 'user' },
   { id: 'git', label: 'Git', icon: 'branch' },
   { id: 'graph', label: 'Commit graph', icon: 'commit' },
   { id: 'shortcuts', label: 'Shortcuts', icon: 'keyboard' },
@@ -414,117 +415,9 @@ function Appearance({ settings, update }) {
   );
 }
 
-export function GitHubAccount({ gh, onChanged, compact }) {
-  const [ghUser, setGhUser] = useState(undefined);
-  const [token, setToken] = useState('');
-  const [busy, setBusy] = useState(null);
-  const [error, setError] = useState(null);
-
-  useEffect(() => {
-    if (gh && !gh.signedIn) app.githubGhAccount().then(setGhUser).catch(() => setGhUser(null));
-  }, [gh && gh.signedIn]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const run = async (label, fn) => {
-    setBusy(label);
-    setError(null);
-    try {
-      await fn();
-      setToken('');
-      onChanged();
-    } catch (e) {
-      setError(e.message);
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  if (!gh) return <Spinner />;
-
-  if (gh.signedIn) {
-    const u = gh.user || {};
-    const missingRepo = gh.scopes && gh.scopes.length > 0 && !gh.scopes.includes('repo');
-    return (
-      <div className="gh-account">
-        <div className="gh-card">
-          {u.avatarUrl ? <img className="gh-avatar" src={u.avatarUrl} alt="" /> : <Icon name="user" size={36} />}
-          <div className="gh-who">
-            <b>{u.name || u.login}</b>
-            <span>@{u.login}</span>
-            <span className="gh-src">
-              <Icon name="checkCircle" size={12} /> Signed in {gh.source === 'gh' ? 'through the GitHub CLI' : 'with a personal access token'}
-              {gh.offline ? ' (offline)' : ''}
-            </span>
-          </div>
-          <button className="btn btn-sm" disabled={!!busy} onClick={() => run('out', () => app.githubSignOut())}>
-            <Icon name="logout" size={13} /> Sign out
-          </button>
-        </div>
-        {missingRepo && (
-          <div className="help-box">
-            <Icon name="alert" size={16} />
-            <div>This login doesn’t have the <code>repo</code> scope, so private repositories won’t show up. Sign in with a token that includes it.</div>
-          </div>
-        )}
-        {!compact && (
-          <Row label="Use this account for git" hint="Pushes, pulls and clones over HTTPS to github.com use this login, so you won’t get password prompts.">
-            <Toggle checked={gh.useForGit} onChange={(on) => run('git', () => app.githubSetUseForGit(on))} />
-          </Row>
-        )}
-      </div>
-    );
-  }
-
-  return (
-    <div className="gh-account">
-      {ghUser && (
-        <>
-          <button className="gh-continue" disabled={!!busy} onClick={() => run('gh', () => app.githubSignInGh())}>
-            {ghUser.avatarUrl ? <img src={ghUser.avatarUrl} alt="" /> : <Icon name="github" size={22} />}
-            <div>
-              <b>Continue as @{ghUser.login}</b>
-              <span>Use the account you’re signed into in the GitHub CLI</span>
-            </div>
-            {busy === 'gh' ? <Spinner /> : <Icon name="chevronRight" size={16} />}
-          </button>
-          <div className="gh-or">
-            <span>or use a personal access token</span>
-          </div>
-        </>
-      )}
-      <ol className="gh-steps">
-        <li>
-          <button className="btn btn-sm" onClick={() => app.openExternal(gh.tokenUrl)}>
-            <Icon name="external" size={12} /> Create a token on GitHub
-          </button>
-          <span className="pref-hint">The scopes Burl needs are pre-selected. Pick an expiration and click “Generate token”.</span>
-        </li>
-        <li>
-          <form
-            className="gh-token-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              run('token', () => app.githubSignInToken(token));
-            }}
-          >
-            <input type="password" value={token} placeholder="Paste the token (ghp_…)" spellCheck={false} onChange={(e) => setToken(e.target.value)} />
-            <button className="btn primary" disabled={!token.trim() || !!busy} type="submit">
-              {busy === 'token' ? 'Checking…' : 'Sign in'}
-            </button>
-          </form>
-        </li>
-      </ol>
-      <p className="pref-hint">The token is encrypted with your macOS Keychain and only ever sent to GitHub.</p>
-      {error && (
-        <div className="gh-error">
-          <Icon name="alert" size={14} /> {error}
-        </div>
-      )}
-    </div>
-  );
-}
-
-export default function Preferences({ settings, update, gh, onGhChanged, initialSection = 'general', onClose }) {
-  const [section, setSection] = useState(initialSection);
+export default function Preferences({ settings, update, accounts, onAccountsChanged, initialSection = 'general', onClose }) {
+  // 'github' was this section's name before accounts on other hosts.
+  const [section, setSection] = useState(initialSection === 'github' ? 'accounts' : initialSection);
   const [editors, setEditors] = useState([]);
   const cols = resolveColumns(settings.columns);
 
@@ -604,7 +497,7 @@ export default function Preferences({ settings, update, gh, onGhChanged, initial
                   ]}
                 />
               </Row>
-              <Row label="Profile pictures" hint="Show authors’ pictures on commits: from GitHub for repositories there.">
+              <Row label="Profile pictures" hint="Show authors’ pictures on commits: from GitHub for repositories there, and from GitLab where you have an account.">
                 <Toggle checked={settings.avatars !== false} onChange={(on) => update({ avatars: on })} />
               </Row>
               <Row label="Gravatar for everyone else" hint="For authors not on GitHub, ask Gravatar for a picture. It receives a hash of the email address, never the address itself.">
@@ -618,14 +511,15 @@ export default function Preferences({ settings, update, gh, onGhChanged, initial
           {section === 'git' && <GitSettings />}
           {section === 'licence' && <LicencePage />}
 
-          {section === 'github' && (
+          {section === 'accounts' && (
             <>
-              <h2>GitHub</h2>
+              <h2>Accounts</h2>
               <p className="pref-hint">
-                Signing in powers Radar (your pull requests and issues), profile pictures for private repositories, and password-free
-                push/pull over HTTPS.
+                Your accounts on GitHub, GitLab, Bitbucket, Gitea, Forgejo, Codeberg and Azure DevOps. They power Radar (your pull and merge
+                requests and issues), profile pictures for private repositories, and push, pull and clone over HTTPS without password prompts.
+                Add as many as you like, several on one host too.
               </p>
-              <GitHubAccount gh={gh} onChanged={onGhChanged} />
+              <AccountsSettings accounts={accounts} onChanged={onAccountsChanged} />
             </>
           )}
 

@@ -339,13 +339,14 @@ export function Select({ value, options, onChange, width = 220 }) {
         style={{ width }}
         onClick={() => setAnchor(anchor ? null : btn.current.getBoundingClientRect())}
       >
+        {cur && cur.icon && <Icon name={cur.icon} size={13} />}
         <span>{cur ? cur.label : ''}</span>
         <Icon name="chevronDown" size={12} />
       </button>
       {anchor && (
         <Popover anchor={anchor} onClose={() => setAnchor(null)} className="menu-pop" minWidth={width} ignore={btn.current}>
           <MenuList
-            items={options.map((o) => ({ id: String(o.value), label: o.label, checked: o.value === value }))}
+            items={options.map((o) => ({ id: String(o.value), label: o.label, checked: o.value === value, icon: o.icon, img: o.img }))}
             onPick={(id) => {
               setAnchor(null);
               const o = options.find((x) => String(x.value) === id);

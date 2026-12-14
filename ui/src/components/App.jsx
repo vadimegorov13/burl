@@ -60,8 +60,9 @@ function WindowControls() {
   );
 }
 
-function Rail({ view, hasRepo, activeName, lpBadge, gh, onView, onPrefs }) {
-  const user = gh && gh.user;
+function Rail({ view, hasRepo, activeName, lpBadge, accounts, onView, onPrefs }) {
+  const list = (accounts && accounts.accounts) || [];
+  const user = list[0];
   return (
     <nav className="rail">
       <WindowControls />
@@ -71,8 +72,8 @@ function Rail({ view, hasRepo, activeName, lpBadge, gh, onView, onPrefs }) {
         {hasRepo && <RailBtn icon="branch" label="Graph" hint={activeName ? `⌥⌘3 · ${activeName}` : '⌥⌘3'} active={view === 'repo'} onClick={() => onView('repo')} />}
       </div>
       <div className="rail-spacer" />
-      <RailBtn label={user ? `@${user.login}` : 'Sign in to GitHub'} hint={user ? 'GitHub account' : null} onClick={() => onPrefs('github')}>
-        {user && user.avatarUrl ? <img className="rail-avatar" src={user.avatarUrl} alt="" /> : <Icon name="github" size={19} />}
+      <RailBtn label={user ? `@${user.login}` : 'Add an account'} hint={user ? (list.length > 1 ? `Accounts · ${list.length}` : `Account · ${user.site}`) : 'GitHub, GitLab, Bitbucket…'} onClick={() => onPrefs('accounts')}>
+        {user && user.avatarUrl ? <img className="rail-avatar" src={user.avatarUrl} alt="" /> : <Icon name="user" size={19} />}
       </RailBtn>
       <RailBtn icon="gear" label="Settings" hint="⌘," onClick={() => onPrefs('general')} />
     </nav>
@@ -308,7 +309,7 @@ function normalize(s) {
 export default function App() {
   const [settings, setSettings] = useState(null);
   const [home, setHome] = useState('');
-  const [gh, setGh] = useState(null);
+  const [accounts, setAccounts] = useState(null);
   const [prefs, setPrefs] = useState(null);
   const [palette, setPalette] = useState(false);
   const [scan, setScan] = useState(null);
@@ -316,17 +317,17 @@ export default function App() {
   const [lp, setLp] = useState({ data: null, loading: false, error: null });
   const [lic] = useLicence();
   const settingsRef = useRef(null);
-  const ghRef = useRef(null);
+  const accountsRef = useRef(null);
   const plusRef = useRef(null);
   const saveTimer = useRef(null);
   const pending = useRef({});
 
-  const loadGh = useCallback(
+  const loadAccounts = useCallback(
     () =>
       app
-        .githubStatus()
-        .then((s) => ((ghRef.current = s), setGh(s)))
-        .catch(() => setGh({ signedIn: false })),
+        .accounts()
+        .then((s) => ((accountsRef.current = s), setAccounts(s)))
+        .catch(() => setAccounts({ accounts: [] })),
     [],
   );
 
@@ -354,34 +355,34 @@ export default function App() {
       setHome(h);
       if (n.view !== s.view || n.activeTab !== s.activeTab) app.updateSettings({ view: n.view, activeTab: n.activeTab });
     });
-    loadGh();
-    return on('github:changed', () => {
-      loadGh();
+    loadAccounts();
+    return on('accounts:changed', () => {
+      loadAccounts();
       clearAvatars();
     });
-  }, [loadGh]);
+  }, [loadAccounts]);
 
   // Launchpad data lives here so the rail badge stays current.
   const refreshLaunchpad = useCallback(async () => {
-    if (!ghRef.current || !ghRef.current.signedIn) return;
+    if (!accountsRef.current || !accountsRef.current.accounts.length) return;
     setLp((s) => ({ ...s, loading: true }));
     try {
-      const data = await app.githubLaunchpad();
+      const data = await app.radar();
       setLp({ data, loading: false, error: null });
     } catch (e) {
       setLp((s) => ({ ...s, loading: false, error: e }));
     }
   }, []);
-  const signedIn = !!(gh && gh.signedIn);
+  const accountKey = accounts ? accounts.accounts.map((a) => a.id).join(',') : '';
   useEffect(() => {
-    if (!signedIn) {
+    if (!accountKey) {
       setLp({ data: null, loading: false, error: null });
       return undefined;
     }
     refreshLaunchpad();
     const t = setInterval(refreshLaunchpad, 10 * 60e3);
     return () => clearInterval(t);
-  }, [signedIn, refreshLaunchpad]);
+  }, [accountKey, refreshLaunchpad]);
 
   const setView = useCallback((view) => update({ view }), [update]);
 
@@ -579,8 +580,8 @@ export default function App() {
           if (s.view === 'repo') bus.emit('menu', id);
       }
     });
-    const offAsk = on('askpass:request', async ({ id, prompt }) => {
-      const value = await ui.askpass(prompt);
+    const offAsk = on('askpass:request', async ({ id, prompt, accounts: choices }) => {
+      const value = await ui.askpass(prompt, choices);
       window.burl.askpassReply(id, value);
     });
     const offAvatars = on('avatars:update', setAvatars);
@@ -711,7 +712,7 @@ export default function App() {
         hasRepo={!!active}
         activeName={active ? basename(active) : ''}
         lpBadge={lpBadge}
-        gh={gh}
+        accounts={accounts}
         onView={setView}
         onPrefs={(section) => setPrefs(section)}
       />
@@ -747,7 +748,7 @@ export default function App() {
             </div>
           )}
           {view === 'launchpad' && (
-            <Launchpad settings={settings} update={update} gh={gh} onOpenPath={openPath} onSignIn={() => setPrefs('github')} lp={lp} onRefresh={refreshLaunchpad} />
+            <Launchpad settings={settings} update={update} accounts={accounts} onOpenPath={openPath} onSignIn={() => setPrefs('accounts')} lp={lp} onRefresh={refreshLaunchpad} />
           )}
           {view === 'repositories' && (
             <Home
@@ -783,7 +784,7 @@ export default function App() {
           />
         </Popover>
       )}
-      {prefs && <Preferences settings={settings} update={update} gh={gh} onGhChanged={loadGh} initialSection={prefs} onClose={() => setPrefs(null)} />}
+      {prefs && <Preferences settings={settings} update={update} accounts={accounts} onAccountsChanged={loadAccounts} initialSection={prefs} onClose={() => setPrefs(null)} />}
       {palette && <Palette settings={settings} nav={nav} onClose={() => setPalette(false)} />}
       {scan && (
         <ScanDialog

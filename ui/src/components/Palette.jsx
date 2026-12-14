@@ -103,7 +103,7 @@ export default function Palette({ settings, onClose, nav }) {
         { id: 'init', label: 'New repository…', icon: 'folderPlus', hint: '⌥⌘N', run: () => nav.init() },
         { id: 'scan', label: 'Scan folder for repositories…', icon: 'search', hint: '⌥⌘O', keywords: 'add find import', run: () => nav.scan() },
         { id: 'prefs', label: 'Settings', icon: 'gear', hint: '⌘,', run: () => nav.prefs() },
-        { id: 'github', label: 'GitHub account…', icon: 'github', run: () => nav.prefs('github') },
+        { id: 'accounts', label: 'Accounts (GitHub, GitLab, Bitbucket…)…', icon: 'user', run: () => nav.prefs('accounts') },
         { id: 'columns', label: 'Choose graph columns…', icon: 'gear', run: () => nav.prefs('graph') },
         { id: 'shortcuts', label: 'Keyboard shortcuts', icon: 'keyboard', run: () => nav.prefs('shortcuts') },
         { id: 'sidebar', label: 'Toggle sidebar', icon: 'list', hint: '⌘J', run: () => bus.emit('menu', 'toggle-sidebar') },
