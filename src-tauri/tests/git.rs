@@ -30,9 +30,47 @@ impl Drop for Tmp {
     }
 }
 
+/// The same git settings on every machine: none of the developer's own (signing,
+/// hooks, templates) and none of the system's (Git for Windows turns on
+/// core.autocrlf, which would change every line ending these tests check).
+fn hermetic_git() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let dir = std::env::temp_dir().join(format!("burl-test-config-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("gitconfig");
+        fs::write(
+            &cfg,
+            "[user]\n\tname = Test User\n\temail = test@example.com\n[core]\n\tautocrlf = false\n[commit]\n\tgpgsign = false\n[init]\n\tdefaultBranch = main\n[protocol \"file\"]\n\tallow = always\n",
+        )
+        .unwrap();
+        std::env::set_var("GIT_CONFIG_GLOBAL", &cfg);
+        std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+    });
+}
+
+/// The real path, in the form git prints it back (Windows: no `\\?\` prefix).
+fn canon(p: impl AsRef<Path>) -> PathBuf {
+    let c = fs::canonicalize(p).unwrap();
+    match c.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(rest) if cfg!(windows) => PathBuf::from(rest),
+        _ => c,
+    }
+}
+
+/// Paths as text, compared the same whichever slash they use.
+fn same_path(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.replace('\\', "/").eq_ignore_ascii_case(&b.replace('\\', "/"))
+    } else {
+        a == b
+    }
+}
+
 fn tmp() -> Tmp {
+    hermetic_git();
     let d = tempfile::Builder::new().prefix("burl-test-").tempdir().unwrap().keep();
-    Tmp(fs::canonicalize(d).unwrap())
+    Tmp(canon(d))
 }
 
 fn make_repo(base: &Path, name: &str) -> PathBuf {
@@ -42,7 +80,7 @@ fn make_repo(base: &Path, name: &str) -> PathBuf {
     sh(&dir, &["config", "user.name", "Test User"]);
     sh(&dir, &["config", "user.email", "test@example.com"]);
     sh(&dir, &["config", "commit.gpgsign", "false"]);
-    fs::canonicalize(dir).unwrap()
+    canon(dir)
 }
 
 fn snap(root: &Path) -> Value {
@@ -63,7 +101,8 @@ fn subjects(root: &Path) -> Vec<String> {
 fn empty_repository_snapshot() {
     let t = tmp();
     let root = make_repo(&t.0, "empty");
-    assert_eq!(read::repo_root(root.to_str().unwrap()).unwrap(), root.to_str().unwrap());
+    let found = read::repo_root(root.to_str().unwrap()).unwrap();
+    assert!(same_path(&found, root.to_str().unwrap()), "{found} is {}", root.display());
     let s = snap(&root);
     assert!(s["head"].is_null());
     assert_eq!(s["commits"], json!([]));
@@ -571,7 +610,7 @@ fn submodules_and_worktrees() {
     // A fresh clone has it uninitialized until it's updated.
     let clone = t.0.join("app2");
     sh(&t.0, &["-c", "protocol.file.allow=always", "clone", "-q", app.to_str().unwrap(), clone.to_str().unwrap()]);
-    let clone = fs::canonicalize(clone).unwrap();
+    let clone = canon(clone);
     assert_eq!(snap(&clone)["submodules"][0]["state"], "uninitialized");
     sh(&clone, &["config", "protocol.file.allow", "always"]);
     std::env::set_var("GIT_CONFIG_COUNT", "1");
@@ -792,9 +831,13 @@ fn commit_options_identity_and_config() {
     write::commit(&root, "with sign-off", &json!({ "signoff": true })).unwrap();
     assert!(sh(&root, &["log", "-1", "--format=%B"]).contains("Signed-off-by: Test User <test@example.com>"));
     // A failing hook stops the commit; skipping hooks gets past it.
+    // (Git for Windows runs hooks with its own sh, whatever their permissions.)
     write_file(&root, ".git/hooks/pre-commit", "#!/bin/sh\necho 'lint failed' >&2\nexit 1\n");
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(root.join(".git/hooks/pre-commit"), fs::Permissions::from_mode(0o755)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(root.join(".git/hooks/pre-commit"), fs::Permissions::from_mode(0o755)).unwrap();
+    }
     write_file(&root, "b", "b");
     write::stage(&root, &[]).unwrap();
     let e = write::commit(&root, "blocked", &json!({})).unwrap_err();
@@ -851,6 +894,8 @@ fn scan_finds_repos_by_depth() {
     for p in ["top", "work/client/app", "work/client/app2", "deep/a/b/c/d/e/repo", "x/node_modules/pkg", ".hidden/secret", "Thing.app/inner", "top/sub/inner"] {
         fs::create_dir_all(r.join(p).join(".git")).unwrap();
     }
+    // A link back up the tree mustn't send the scan round in circles.
+    #[cfg(unix)]
     std::os::unix::fs::symlink(r, r.join("work/loop")).unwrap();
     let run = |depth: usize, hidden: bool, nested: bool| -> Vec<String> {
         let v = scan(r, &ScanOpts { max_depth: depth, skip_hidden: !hidden, nested }, &|| false, &|_| {});
