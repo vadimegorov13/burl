@@ -2,11 +2,11 @@
 //! in the system web view; everything it does goes through two commands here,
 //! `git` and `app`, which run the work off the main thread and answer with JSON.
 
+mod accounts;
 pub mod askpass;
 mod avatars;
 mod editors;
 pub mod git;
-mod github;
 #[cfg(feature = "harness")]
 mod harness;
 pub mod licence;
@@ -32,7 +32,7 @@ use tauri_plugin_dialog::DialogExt;
 pub struct AppState {
     pub data_dir: PathBuf,
     pub settings: Arc<settings::Settings>,
-    github: Arc<github::GitHub>,
+    accounts: Arc<accounts::Accounts>,
     avatars: Arc<avatars::Avatars>,
     terms: Arc<pty::Terminals>,
     watcher: watch::RepoWatcher,
@@ -371,13 +371,14 @@ fn app_op(app: &AppHandle, st: &AppState, op: &str, a: Args) -> Res {
             st.settings.update(&json!({ "editor": "custom", "editorCustom": custom }));
             Ok(custom)
         }
-        "githubStatus" => Ok(st.github.status()),
-        "githubGhAccount" => Ok(st.github.gh_account()),
-        "githubSignInToken" => st.github.sign_in_with_token(&a.s(0)?).map_err(err),
-        "githubSignInGh" => st.github.sign_in_with_gh().map_err(err),
-        "githubSignOut" => Ok(st.github.sign_out()),
-        "githubSetUseForGit" => Ok(st.github.set_use_for_git(a.b(0))),
-        "githubLaunchpad" => st.github.launchpad().map_err(err),
+        "accounts" => Ok(st.accounts.status()),
+        "accountsDetect" => Ok(st.accounts.detect()),
+        "accountAdd" => st.accounts.add(a.v(0)).map_err(err),
+        "accountRemove" => st.accounts.remove(&a.s(0)?).map_err(err),
+        "accountUpdate" => st.accounts.update(&a.s(0)?, a.v(1)).map_err(err),
+        "accountDeviceStart" => st.accounts.device_start(&a.s(0)?, &a.os(1).unwrap_or_default()).map_err(err),
+        "accountDevicePoll" => st.accounts.device_poll(&a.s(0)?).map_err(err),
+        "radar" => Ok(st.accounts.radar()),
         "scanRepos" => {
             let id = a.s(0)?;
             let dir = a.s(1)?;
@@ -586,12 +587,17 @@ fn askpass_reply(app: AppHandle, id: u64, value: Option<String>) {
     }
 }
 
-fn ask_user(app: &AppHandle, prompt: String) -> Option<String> {
+/// Asks in the window. `extra` goes along with the prompt (`accounts`: the accounts to choose from).
+fn ask_user(app: &AppHandle, prompt: String, extra: Value) -> Option<String> {
     let st = app.state::<AppState>();
     let id = st.prompt_seq.fetch_add(1, Ordering::SeqCst) + 1;
     let (tx, rx) = channel();
     st.prompts.lock().unwrap().insert(id, tx);
-    emit(app, "askpass:request", json!({ "id": id, "prompt": prompt }));
+    let mut payload = json!({ "id": id, "prompt": prompt });
+    if let (Some(p), Value::Object(e)) = (payload.as_object_mut(), extra) {
+        p.extend(e);
+    }
+    emit(app, "askpass:request", payload);
     if let Some(w) = main_window(app) {
         let _ = w.unminimize();
         let _ = w.set_focus();
@@ -738,21 +744,26 @@ pub fn run() {
             let h1 = handle.clone();
             let h2 = handle.clone();
             let h3 = handle.clone();
-            let gh = Arc::new(github::GitHub::new(
+            let h_choose = handle.clone();
+            let accts = Arc::new(accounts::Accounts::new(
                 settings.clone(),
+                Box::new(accounts::store::Keychain),
+                Box::new(accounts::cli::System),
                 Box::new(move || {
                     if let Some(st) = h1.try_state::<AppState>() {
                         st.avatars.reset_account();
                     }
-                    emit(&h1, "github:changed", Value::Null);
+                    emit(&h1, "accounts:changed", Value::Null);
                 }),
+                Box::new(move |prompt, choices| ask_user(&h_choose, prompt.to_string(), json!({ "accounts": choices }))),
             ));
-            let gh2 = gh.clone();
+            let (acc_gh, acc_gl) = (accts.clone(), accts.clone());
             let s2 = settings.clone();
             let avatars = avatars::Avatars::new(
                 &data_dir,
                 Arc::new(move |payload| emit(&h2, "avatars:update", payload)),
-                Arc::new(move || gh2.token()),
+                Arc::new(move || acc_gh.github_token()),
+                Arc::new(move || acc_gl.gitlab_tokens()),
                 Arc::new(move || s2.value("gravatar").as_bool() != Some(false)),
             );
             let terms = Arc::new(pty::Terminals::new(Arc::new(move |ev: &str, payload: Value| emit(&h3, ev, payload))));
@@ -761,7 +772,7 @@ pub fn run() {
             app.manage(AppState {
                 data_dir: data_dir.clone(),
                 settings: settings.clone(),
-                github: gh.clone(),
+                accounts: accts.clone(),
                 avatars,
                 terms,
                 watcher,
@@ -773,15 +784,15 @@ pub fn run() {
                 theme_source: Mutex::new("dark".into()),
             });
             let h5 = handle.clone();
-            let gh3 = gh.clone();
+            let acc_git = accts.clone();
             match askpass::setup(&data_dir, move |prompt, mode| {
-                if let Some(v) = gh3.answer_git_prompt(&prompt) {
-                    return Some(v);
+                if let Some(answer) = acc_git.answer_git_prompt(&prompt, mode == "background") {
+                    return answer;
                 }
                 if mode == "background" {
                     return None;
                 }
-                ask_user(&h5, prompt)
+                ask_user(&h5, prompt, Value::Null)
             }) {
                 Ok(h) => {
                     git::set_extra_env(h.env.clone());

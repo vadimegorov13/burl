@@ -3,10 +3,13 @@
 //! Commits carry only a name and an email, so each email is matched to a
 //! picture, in this order:
 //!   1. GitHub "noreply" emails name the account directly.
-//!   2. Your own emails (git config user.email) map to the signed-in GitHub account.
+//!   2. Your own emails (git config user.email) map to your github.com account.
 //!   3. Anyone else on a GitHub remote: one of their pushed commits is looked up
 //!      (GET /repos/{owner}/{repo}/commits/{sha}), which names the author's account.
-//!   4. Otherwise Gravatar, when allowed (it gets a hash of the email, never the email).
+//!   4. On a GitLab remote whose host you have an account on: GitLab's picture
+//!      for the email (GET /api/v4/avatar). The email only goes to that host,
+//!      which has the commits already.
+//!   5. Otherwise Gravatar, when allowed (it gets a hash of the email, never the email).
 //! Pictures are cached on disk; lookups that find nothing are retried after two days.
 
 use crate::git::{self, read};
@@ -44,10 +47,23 @@ pub fn with_size(url: &str) -> String {
     }
 }
 
+/// The host of a remote URL (`https://host/…`, `ssh://git@host:22/…`, `git@host:owner/repo`), lowercase, with a port only for HTTPS.
+pub fn remote_host(url: &str) -> Option<String> {
+    let re = regex::Regex::new(r"^(?:(https?|ssh|git)://)?(?:[^@/]+@)?([^/:]+)(?::(\d+))?[:/]").unwrap();
+    let c = re.captures(url.trim())?;
+    let host = c[2].to_lowercase();
+    Some(match (c.get(1).map(|m| m.as_str()), c.get(3)) {
+        (Some("https"), Some(port)) => format!("{host}:{}", port.as_str()),
+        _ => host,
+    })
+}
+
 struct RepoCtx {
     slugs: Vec<String>,
     hash_of: HashMap<String, String>,
     my_emails: HashSet<String>,
+    /// (GitLab host, token) for this repository's GitLab remotes that have an account.
+    gitlab: Vec<(String, String)>,
     at: Instant,
 }
 
@@ -62,6 +78,7 @@ pub struct Avatars {
     repos: Mutex<HashMap<String, Arc<RepoCtx>>>,
     emit: Arc<dyn Fn(Value) + Send + Sync>,
     token: Arc<dyn Fn() -> Option<String> + Send + Sync>,
+    gitlab: Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>,
     gravatar: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
@@ -72,7 +89,14 @@ enum Api {
 }
 
 impl Avatars {
-    pub fn new(data_dir: &Path, emit: Arc<dyn Fn(Value) + Send + Sync>, token: Arc<dyn Fn() -> Option<String> + Send + Sync>, gravatar: Arc<dyn Fn() -> bool + Send + Sync>) -> Arc<Self> {
+    /// `token`: the github.com account's token, if any. `gitlab`: (host, token) for each GitLab host with an account.
+    pub fn new(
+        data_dir: &Path,
+        emit: Arc<dyn Fn(Value) + Send + Sync>,
+        token: Arc<dyn Fn() -> Option<String> + Send + Sync>,
+        gitlab: Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>,
+        gravatar: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Arc<Self> {
         let dir = data_dir.join("avatars");
         let _ = std::fs::create_dir_all(&dir);
         let index = std::fs::read(dir.join("index.json")).ok().and_then(|b| serde_json::from_slice::<Map<String, Value>>(&b).ok()).unwrap_or_default();
@@ -87,6 +111,7 @@ impl Avatars {
             repos: Mutex::new(HashMap::new()),
             emit,
             token,
+            gitlab,
             gravatar,
         })
     }
@@ -105,9 +130,10 @@ impl Avatars {
         Some(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
     }
 
-    /// Forget who "me" is (after signing in or out); retry misses, which may work with the new login.
+    /// Forget who "me" is (after accounts change); retry misses, which may work with the new login.
     pub fn reset_account(&self) {
         *self.me.lock().unwrap() = None;
+        self.repos.lock().unwrap().clear();
         self.index.lock().unwrap().retain(|_, e| e["status"] != "miss");
         self.save();
     }
@@ -180,6 +206,8 @@ impl Avatars {
                 }
             }
         }
+        let remote_hosts: Vec<String> = urls.iter().filter_map(|(_, u)| remote_host(u)).collect();
+        let gitlab: Vec<(String, String)> = if remote_hosts.is_empty() { vec![] } else { (self.gitlab)().into_iter().filter(|(h, _)| remote_hosts.iter().any(|r| r == h)).collect() };
         let mut hash_of = HashMap::new();
         if !slugs.is_empty() {
             if let Ok(o) = git::out(p, &["log", "--remotes", "-n", "30000", "--format=%H%x1f%ae"]) {
@@ -191,14 +219,14 @@ impl Avatars {
             }
         }
         let my_emails = git::out_ok(p, &["config", "--get-all", "user.email"], &[0, 1]).map(|r| r.stdout.lines().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
-        let ctx = Arc::new(RepoCtx { slugs, hash_of, my_emails, at: Instant::now() });
+        let ctx = Arc::new(RepoCtx { slugs, hash_of, my_emails, gitlab, at: Instant::now() });
         self.repos.lock().unwrap().insert(root.to_string(), ctx.clone());
         ctx
     }
 
     fn api(&self, path: &str) -> Api {
         let token = (self.token)();
-        let mut req = crate::github::agent().get(&format!("{}{path}", crate::github::API)).set("Accept", "application/vnd.github+json").set("X-GitHub-Api-Version", "2022-11-28");
+        let mut req = crate::accounts::http::agent().get(&format!("{}{path}", crate::accounts::github::API)).set("Accept", "application/vnd.github+json").set("X-GitHub-Api-Version", "2022-11-28");
         if let Some(t) = &token {
             req = req.set("Authorization", &format!("Bearer {t}"));
         }
@@ -264,6 +292,9 @@ impl Avatars {
                 }
             }
         }
+        if url.is_none() {
+            url = ctx.gitlab.iter().find_map(|(host, token)| crate::accounts::gitlab::avatar_for_email(host, token, email));
+        }
         if url.is_none() && (self.gravatar)() {
             let hash = format!("{:x}", md5::compute(email.as_bytes()));
             url = Some(format!("https://www.gravatar.com/avatar/{hash}?d=404"));
@@ -271,7 +302,7 @@ impl Avatars {
         match url {
             Some(u) => self.download(email, &u, login),
             None => {
-                if !ctx.slugs.is_empty() || (self.gravatar)() {
+                if !ctx.slugs.is_empty() || !ctx.gitlab.is_empty() || (self.gravatar)() {
                     self.mark(email, "miss");
                 }
             }
@@ -280,7 +311,7 @@ impl Avatars {
 
     fn download(&self, email: &str, url: &str, login: Value) {
         use base64::Engine;
-        let r = match crate::github::agent().get(&with_size(url)).call() {
+        let r = match crate::accounts::http::agent().get(&with_size(url)).call() {
             Ok(r) => r,
             Err(ureq::Error::Status(404, _)) => return self.mark(email, "miss"),
             Err(_) => return,
@@ -331,5 +362,19 @@ impl Avatars {
         if std::fs::write(&tmp, data).is_ok() {
             let _ = std::fs::rename(tmp, self.dir.join("index.json"));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_hosts() {
+        assert_eq!(remote_host("https://gitlab.com/group/app.git").as_deref(), Some("gitlab.com"));
+        assert_eq!(remote_host("git@gitlab.example.com:group/app.git").as_deref(), Some("gitlab.example.com"));
+        assert_eq!(remote_host("ssh://git@GitLab.example.com:2222/group/app.git").as_deref(), Some("gitlab.example.com"));
+        assert_eq!(remote_host("https://me@git.example.com:8443/group/app.git").as_deref(), Some("git.example.com:8443"));
+        assert_eq!(remote_host("/local/path/repo"), None);
     }
 }
