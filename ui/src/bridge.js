@@ -62,10 +62,10 @@ window.burl = {
   },
 };
 
-// The title bar and the left rail move the window, like a native title bar;
-// double-clicking them zooms it. Buttons, tabs and fields keep their clicks.
-const DRAG = '.titlebar, .rail';
-const NO_DRAG = '.tab, .tab-new, .wc, .rail-btn, .tabs-arrow, button, input, textarea, select, a, [role="button"], [data-no-drag]';
+// The title bar moves the window, like a native one; double-clicking it zooms
+// the window. Its buttons and the command centre keep their clicks.
+const DRAG = '.topbar';
+const NO_DRAG = '.wc, button, input, textarea, select, a, [role="button"], [data-no-drag]';
 window.addEventListener('mousedown', (e) => {
   if (e.button !== 0 || !(e.target instanceof Element)) return;
   if (!e.target.closest(DRAG) || e.target.closest(NO_DRAG)) return;

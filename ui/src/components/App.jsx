@@ -66,7 +66,7 @@ function BarBtn({ icon, label, hint, on: pressed, onClick, disabled, children, c
 
 function TopBar({ title, detail, nav, layout, account, onCommand, onAccount, onSettings }) {
   return (
-    <header className="topbar" onDoubleClick={(e) => e.target === e.currentTarget && IS_MAC && app.windowAction('zoom')}>
+    <header className="topbar">
       <div className="topbar-side left">
         {IS_MAC && <WindowControls />}
         <BarBtn icon="arrowLeft" label="Back" hint={`${MOD}[`} disabled={!nav.canBack} onClick={nav.back} />

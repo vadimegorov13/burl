@@ -24,10 +24,34 @@ m() { # merge with an author
 }
 MAYA=("Maya Chen" maya@lumen.dev); OMAR=("Omar Haddad" omar@lumen.dev); LENA=("Lena Novak" lena@lumen.dev); JON=("Jonas Berg" jonas@lumen.dev); PRIYA=("Priya Raman" priya@lumen.dev)
 w() { mkdir -p "$(dirname "$1")"; printf '%s\n' "$2" > "$1"; git add -A; }
+# png <file> <variant>: a small cover picture (a sunset over hills), drawn with Python's standard library
+png() { mkdir -p "$(dirname "$1")"; python3 - "$1" "$2" <<'PY'
+import struct, sys, zlib, math
+path, v = sys.argv[1], int(sys.argv[2])
+W, H = 480, 300
+sky = [(255, 179, 102), (235, 94, 85)] if v == 1 else [(120, 170, 255), (52, 86, 170)]
+sun = (255, 236, 170) if v == 1 else (250, 250, 255)
+rows = []
+for y in range(H):
+    row = bytearray([0])
+    for x in range(W):
+        t = y / H
+        c = [int(sky[0][i] * (1 - t) + sky[1][i] * t) for i in range(3)]
+        if (x - 330) ** 2 + (y - (150 if v == 1 else 90)) ** 2 < 46 ** 2: c = list(sun)
+        hill = 210 + 30 * math.sin(x / 70.0) if v == 1 else 200 + 40 * math.sin(x / 55.0 + 1)
+        if y > hill: c = [40, 60, 70] if v == 1 else [34, 96, 72]
+        if y > 250 + 12 * math.sin(x / 40.0): c = [28, 40, 48] if v == 1 else [24, 70, 52]
+        row += bytes(c)
+    rows.append(bytes(row))
+def chunk(k, d): return struct.pack('>I', len(d)) + k + d + struct.pack('>I', zlib.crc32(k + d) & 0xffffffff)
+open(path, 'wb').write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', W, H, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(b''.join(rows), 9)) + chunk(b'IEND', b''))
+PY
+git add -A; }
 
 w README.md "# Lumen
 A tiny photo journal for the web."
 w package.json '{ "name": "lumen", "version": "0.1.0" }'
+png assets/cover.png 1
 c "${MAYA[@]}" "Start Lumen"
 w src/app.js "import { render } from './render.js';
 export function start(el) {
@@ -146,5 +170,7 @@ git stash push -q -m "Try a darker lightbox"
 printf 'export function open(photo) {\n  const box = document.createElement("dialog");\n  box.className = "lightbox";\n  box.innerHTML = `<img src="${photo.url}" alt="${photo.caption}"><p>${photo.caption}</p>`;\n  box.addEventListener("click", () => box.close());\n  document.body.append(box);\n  box.showModal();\n}\n' > src/lightbox.js
 printf '# Lumen\nA tiny photo journal for the web.\n\nDrop photos on the page; Lumen keeps them in albums by month.\n' > README.md
 printf 'export const THEMES = ["paper", "night"];\n' > src/themes.js
+png assets/cover.png 2
+git reset -q
 git add src/themes.js
 echo "made $BASE/lumen"
