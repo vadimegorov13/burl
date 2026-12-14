@@ -795,7 +795,7 @@ fn bisect_finds_the_first_bad_commit() {
         }
     }
     assert!(out.contains(&hashes[5]), "{out}");
-    assert_eq!(snap(&root)["bisect"]["firstBad"], hashes[5]);
+    assert_eq!(snap(&root)["bisect"]["firstBad"], hashes[5], "BISECT_LOG:\n{}", read_file(&root, ".git/BISECT_LOG"));
     write::bisect_reset(&root).unwrap();
     assert!(snap(&root)["bisect"].is_null());
 }

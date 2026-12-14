@@ -829,6 +829,7 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Burl");
     app.run(|handle, event| match event {
+        #[cfg(target_os = "macos")]
         tauri::RunEvent::Reopen { .. } => {
             if main_window(handle).is_none() {
                 let _ = create_window(handle);
