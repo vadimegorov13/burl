@@ -1,0 +1,127 @@
+# Builds Burl for macOS (universal), Windows (x64) and Linux (x64) and puts the
+# installers in a draft GitHub release, with latest.json, the feed Burl checks
+# for updates (releases/latest/download/latest.json). Publish the draft by hand.
+#
+# Runs for a pushed tag such as v1.2.0 (it must match the version in
+# src-tauri/tauri.conf.json), or by hand from the Actions tab.
+#
+# Secrets (Settings › Secrets and variables › Actions), all optional:
+#   TAURI_SIGNING_PRIVATE_KEY (+ _PASSWORD)   signs the update archives; without it the
+#                                             release has installers but no update feed
+#   APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
+#   APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID   Developer ID signing and notarization;
+#                                             without them the Mac app is signed ad hoc
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS (universal)
+            os: macos-latest
+            args: --target universal-apple-darwin
+            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
+          - name: Windows x64
+            os: windows-latest
+            args: ''
+            rust-targets: ''
+          - name: Linux x64
+            os: ubuntu-22.04
+            args: ''
+            rust-targets: ''
+    steps:
+      - name: Git settings
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v5
+
+      - name: Linux libraries (WebKitGTK, D-Bus)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libdbus-1-dev libssl-dev libxdo-dev build-essential pkg-config
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust-targets }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install JavaScript tools
+        run: npm ci
+
+      - name: The tag matches the app's version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::Tag $GITHUB_REF_NAME doesn't match version $version in src-tauri/tauri.conf.json"; exit 1; }
+
+      # Signing only happens when its secrets exist; otherwise the build goes on without it.
+      - name: Signing keys
+        id: opts
+        env:
+          UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          args="${{ matrix.args }}"
+          if [ -z "$UPDATER_KEY" ]; then
+            echo '{"bundle":{"createUpdaterArtifacts":false}}' > no-updater.json
+            args="$args --config no-updater.json"
+            echo "::notice::No TAURI_SIGNING_PRIVATE_KEY secret: building without update archives or latest.json."
+          fi
+          if [ "$RUNNER_OS" = "macOS" ] && [ -n "$APPLE_CERTIFICATE" ]; then
+            for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+              [ -n "$(printenv "$v")" ] && { echo "$v<<__BURL_EOF__"; printenv "$v"; echo "__BURL_EOF__"; } >> "$GITHUB_ENV"
+            done
+          elif [ "$RUNNER_OS" = "macOS" ]; then
+            echo "::notice::No Apple signing secrets: the Mac app is signed ad hoc and not notarized."
+          fi
+          echo "args=$args" >> "$GITHUB_OUTPUT"
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: v__VERSION__
+          releaseName: Burl __VERSION__
+          releaseBody: |
+            Download Burl for your computer below:
+            - **macOS** (Apple silicon and Intel): `Burl_<version>_universal.dmg`
+            - **Windows**: `Burl_<version>_x64-setup.exe` (or the `.msi`)
+            - **Linux**: `.deb` (Debian, Ubuntu), `.rpm` (Fedora, openSUSE) or `.AppImage` (anywhere)
+
+            Burl uses your own git, so install git first if you don't have it.
+          releaseDraft: true
+          prerelease: false
+          updaterJsonPreferNsis: true
+          args: ${{ steps.opts.outputs.args }}

@@ -73,5 +73,12 @@ jobs:
         working-directory: src-tauri
         run: cargo test --locked
 
-      - name: Build the app
-        run: npx tauri build --debug --no-bundle
+      # A debug build of the real app and its installers (.app/.dmg, NSIS/MSI,
+      # .deb/.rpm/AppImage), without update archives (they need the signing key).
+      - name: Build the app and its installers
+        run: |
+          echo '{"bundle":{"createUpdaterArtifacts":false}}' > "$RUNNER_TEMP/no-updater.json"
+          npx tauri build --debug --config "$RUNNER_TEMP/no-updater.json"
+
+      - name: What was built
+        run: find src-tauri/target/debug/bundle -maxdepth 2 -type f \( -name '*.dmg' -o -name '*.exe' -o -name '*.msi' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) -exec ls -l {} \;
