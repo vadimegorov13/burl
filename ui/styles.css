@@ -6607,8 +6607,15 @@ html[data-mode='light'] .toast {
 /* ================================================================ dragging branches (docs/DRAG_AND_DROP.md) */
 
 body.ref-dragging,
-body.ref-dragging * {
+body.ref-dragging *,
+body.tab-dragging,
+body.tab-dragging * {
   cursor: grabbing !important;
+}
+
+/* a tab being dragged shows no hint line under its name */
+body.tab-dragging .drag-image-hint:empty {
+  display: none;
 }
 
 /* what is being dragged */

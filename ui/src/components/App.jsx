@@ -18,6 +18,7 @@ import { disposeRoot as disposeTerminals, stateFor as termState } from '../termi
 import { useTerminals } from './TerminalPanel.jsx';
 import { applyTheme, resolveTheme, lookMigration } from '../theme.js';
 import { useRepoStatus } from '../status.js';
+import { installPointerDrag } from '../lib/pointerDrag.js';
 
 // ------------------------------------------------------------------ VS Code-style shell
 // A title bar with a command centre, cards for the side bar, the main view
@@ -259,7 +260,6 @@ function StatusBar({ root, view, status, account, onRepoMenu, onAccount, version
 function RepoTabs({ tabs, active, favorites, onSelect, onClose, onReorder, onTabMenu, plusRef, onPlus, chooserOpen }) {
   const scroller = useRef(null);
   const listBtn = useRef(null);
-  const dragFrom = useRef(null);
   const [drop, setDrop] = useState(null); // insertion index 0..tabs.length while dragging
   const [dragging, setDragging] = useState(null);
   const [edges, setEdges] = useState({ left: false, right: false });
@@ -306,20 +306,51 @@ function RepoTabs({ tabs, active, favorites, onSelect, onClose, onReorder, onTab
     else if (x > r.right - 48) el.scrollLeft += 14;
   };
 
-  const endDrag = () => {
-    dragFrom.current = null;
-    setDragging(null);
-    setDrop(null);
-  };
-
-  const commitDrop = () => {
-    const from = dragFrom.current;
-    if (from != null && drop != null) {
-      const to = from < drop ? drop - 1 : drop;
-      if (to !== from) onReorder(from, to);
-    }
-    endDrag();
-  };
+  // Drag a tab along the strip to reorder. Plain mouse events (lib/pointerDrag.js):
+  // HTML5 drops never arrive in Burl's window (docs/DRAG_AND_DROP.md, section 1).
+  const live = useRef({});
+  live.current = { tabs, onReorder, edgeScroll };
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return undefined;
+    const indexAt = (tabEl, x) => {
+      const r = tabEl.getBoundingClientRect();
+      const i = live.current.tabs.indexOf(tabEl.getAttribute('data-drag'));
+      return x < r.left + r.width / 2 ? i : i + 1;
+    };
+    const end = () => {
+      setDragging(null);
+      setDrop(null);
+    };
+    return installPointerDrag(el, {
+      bodyClass: 'tab-dragging',
+      source: (tabEl) => {
+        const t = tabEl.getAttribute('data-drag');
+        if (!live.current.tabs.includes(t)) return null;
+        setDragging(t);
+        return { data: t, label: basename(t) };
+      },
+      target: (hitEl, t, point) => {
+        live.current.edgeScroll(point.x);
+        let idx = null;
+        if (hitEl.classList.contains('tab')) idx = indexAt(hitEl, point.x);
+        else if (hitEl === el) {
+          const last = el.querySelector('.tab:last-of-type');
+          if (last && point.x > last.getBoundingClientRect().right) idx = live.current.tabs.length;
+        }
+        if (idx == null) return null;
+        setDrop(idx);
+        return { data: idx, hint: null };
+      },
+      drop: (t, idx) => {
+        const from = live.current.tabs.indexOf(t);
+        const to = from < idx ? idx - 1 : idx;
+        if (from >= 0 && to !== from) live.current.onReorder(from, to);
+        end();
+      },
+      cancel: end,
+    });
+  }, []);
 
   return (
     <div className="rtabs">
@@ -328,10 +359,6 @@ function RepoTabs({ tabs, active, favorites, onSelect, onClose, onReorder, onTab
           <button
             className="tabs-arrow left"
             onClick={() => scrollBy(-260)}
-            onDragOver={(e) => {
-              e.preventDefault();
-              scrollBy(-40);
-            }}
             title="Scroll tabs left"
           >
             <Icon name="chevronRight" size={13} style={{ transform: 'rotate(180deg)' }} />
@@ -342,48 +369,13 @@ function RepoTabs({ tabs, active, favorites, onSelect, onClose, onReorder, onTab
           ref={scroller}
           onScroll={measure}
           onWheel={onWheel}
-          onDragOver={(e) => {
-            if (dragFrom.current == null) return;
-            e.preventDefault();
-            edgeScroll(e.clientX);
-            // past the last tab → drop at the end
-            const last = scroller.current.querySelector('.tab:last-of-type');
-            if (last && e.clientX > last.getBoundingClientRect().right) setDrop(tabs.length);
-          }}
-          onDrop={(e) => {
-            if (dragFrom.current == null) return;
-            e.preventDefault();
-            commitDrop();
-          }}
         >
           {tabs.map((t, i) => (
             <div
               key={t}
               className={`tab${t === active ? ' active' : ''}${dragging === t ? ' dragging' : ''}`}
               title={t}
-              draggable
-              onDragStart={(e) => {
-                dragFrom.current = i;
-                setDragging(t);
-                e.dataTransfer.effectAllowed = 'move';
-                e.dataTransfer.setData('text/plain', t);
-              }}
-              onDragOver={(e) => {
-                if (dragFrom.current == null) return;
-                e.preventDefault();
-                e.stopPropagation();
-                edgeScroll(e.clientX);
-                const r = e.currentTarget.getBoundingClientRect();
-                const idx = e.clientX < r.left + r.width / 2 ? i : i + 1;
-                if (idx !== drop) setDrop(idx);
-              }}
-              onDrop={(e) => {
-                if (dragFrom.current == null) return;
-                e.preventDefault();
-                e.stopPropagation();
-                commitDrop();
-              }}
-              onDragEnd={endDrag}
+              data-drag={t}
               onClick={() => onSelect(t)}
               onMouseDown={(e) => {
                 if (e.button === 1) onClose(t);
@@ -414,10 +406,6 @@ function RepoTabs({ tabs, active, favorites, onSelect, onClose, onReorder, onTab
           <button
             className="tabs-arrow right"
             onClick={() => scrollBy(260)}
-            onDragOver={(e) => {
-              e.preventDefault();
-              scrollBy(40);
-            }}
             title="Scroll tabs right"
           >
             <Icon name="chevronRight" size={13} />

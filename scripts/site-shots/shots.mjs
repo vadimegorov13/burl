@@ -1,5 +1,5 @@
 // Takes the website's pictures of Burl with the test driver (scripts/drive.mjs).
-//   SET=main|conflict|theme node scripts/drive.mjs scripts/site-shots/shots.mjs --settings <settings.json>
+//   SET=main|drag|conflict|theme node scripts/drive.mjs scripts/site-shots/shots.mjs --settings <settings.json>
 const SET = process.env.SET || 'main';
 const waitFor = (js, sel, n = 120) => js(`for (let i = 0; i < ${n} && !document.querySelector(${JSON.stringify(sel)}); i++) await new Promise((r) => setTimeout(r, 50)); return !!document.querySelector(${JSON.stringify(sel)})`);
 const tidy = (js) => js(`document.querySelectorAll('.toast .icon-btn').forEach((b) => b.click()); return true`);
@@ -11,6 +11,27 @@ export default async ({ js, shot, sleep, click, key, menu, type, log }) => {
     await click('.g-row', "Merge branch 'feature/search'");
     await sleep(900);
     await shot(`theme-${process.env.THEME}`);
+    return;
+  }
+  if (SET === 'drag') {
+    // drag feature/albums onto main in the side bar; the drop menu opens with Merge first and selected
+    await click('.g-row', "Merge branch 'feature/search'");
+    await sleep(600);
+    await js(`
+      const rows = [...document.querySelectorAll('[data-drag]')];
+      const src = rows.find((e) => e.getAttribute('data-drag') === 'local:feature/albums');
+      const dst = rows.find((e) => e.getAttribute('data-drag') === 'local:main');
+      const a = src.getBoundingClientRect(), b = dst.getBoundingClientRect();
+      const ev = (type, x, y, el) => el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, buttons: type === 'mouseup' ? 0 : 1 }));
+      ev('mousedown', a.x + 30, a.y + a.height / 2, src);
+      for (let i = 1; i <= 10; i++) ev('mousemove', a.x + 30 + i * 2, a.y + a.height / 2 + ((b.y - a.y) * i) / 10, document);
+      await new Promise((r) => setTimeout(r, 150));
+      ev('mouseup', b.x + 40, b.y + b.height / 2, document);
+      return true;`);
+    await waitFor(js, '.mn-item.primary');
+    await sleep(400);
+    await shot('drag-merge');
+    await key('Escape');
     return;
   }
   if (SET === 'conflict') {
