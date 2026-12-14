@@ -14,25 +14,20 @@ import Palette from './Palette.jsx';
 import ScanDialog from './ScanDialog.jsx';
 import RepoChooser from './RepoChooser.jsx';
 import { setAvatars, clearAvatars } from '../avatars.js';
-import { disposeRoot as disposeTerminals } from '../terminals.js';
-import { applyTheme, resolveTheme } from '../theme.js';
+import { disposeRoot as disposeTerminals, stateFor as termState } from '../terminals.js';
+import { useTerminals } from './TerminalPanel.jsx';
+import { applyTheme, resolveTheme, lookMigration } from '../theme.js';
+import { useRepoStatus } from '../status.js';
 
-// ------------------------------------------------------------------ left rail
+// ------------------------------------------------------------------ VS Code-style shell
+// A title bar with a command centre, cards for the side bar, the main view
+// and the details, and a status bar along the bottom (docs/DESIGN.md).
 
-function RailBtn({ icon, label, hint, active, badge, onClick, children }) {
-  return (
-    <button className={`rail-btn${active ? ' on' : ''}`} onClick={onClick} aria-label={label}>
-      {children || <Icon name={icon} size={19} />}
-      {badge ? <span className="rail-badge">{badge > 99 ? '99+' : badge}</span> : null}
-      <span className="rail-tip">
-        {label}
-        {hint && <small>{hint}</small>}
-      </span>
-    </button>
-  );
-}
+export const IS_MAC = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent || '');
+const MOD = IS_MAC ? '⌘' : 'Ctrl+';
+const ALT_MOD = IS_MAC ? '⌥⌘' : 'Ctrl+Alt+';
 
-// macOS-style window buttons, stacked vertically at the top of the rail.
+// macOS-style window buttons at the left of the title bar (Windows and Linux keep their own frame).
 function WindowControls() {
   const [st, setSt] = useState({ focused: true, fullscreen: false });
   useEffect(() => {
@@ -60,28 +55,208 @@ function WindowControls() {
   );
 }
 
-function Rail({ view, hasRepo, activeName, lpBadge, gh, onView, onPrefs }) {
-  const user = gh && gh.user;
+function BarBtn({ icon, label, hint, on: pressed, onClick, disabled, children, className = '' }) {
   return (
-    <nav className="rail">
-      <WindowControls />
-      <div className="rail-nav">
-        <RailBtn icon="list" label="Repositories" hint="⌥⌘1" active={view === 'repositories'} onClick={() => onView('repositories')} />
-        <RailBtn icon="radar" label="Radar" hint="⌥⌘2 · PRs, issues & uncommitted work" active={view === 'launchpad'} badge={lpBadge} onClick={() => onView('launchpad')} />
-        {hasRepo && <RailBtn icon="branch" label="Graph" hint={activeName ? `⌥⌘3 · ${activeName}` : '⌥⌘3'} active={view === 'repo'} onClick={() => onView('repo')} />}
+    <button className={`bar-btn${pressed ? ' on' : ''} ${className}`} onClick={onClick} disabled={disabled} title={hint ? `${label} (${hint})` : label} aria-label={label}>
+      {children || <Icon name={icon} size={16} />}
+    </button>
+  );
+}
+
+function TopBar({ title, detail, nav, layout, account, onCommand, onAccount, onSettings }) {
+  return (
+    <header className="topbar" onDoubleClick={(e) => e.target === e.currentTarget && IS_MAC && app.windowAction('zoom')}>
+      <div className="topbar-side left">
+        {IS_MAC && <WindowControls />}
+        <BarBtn icon="arrowLeft" label="Back" hint={`${MOD}[`} disabled={!nav.canBack} onClick={nav.back} />
+        <BarBtn icon="arrowRight" label="Forward" hint={`${MOD}]`} disabled={!nav.canForward} onClick={nav.forward} />
       </div>
-      <div className="rail-spacer" />
-      <RailBtn label={user ? `@${user.login}` : 'Sign in to GitHub'} hint={user ? 'GitHub account' : null} onClick={() => onPrefs('github')}>
-        {user && user.avatarUrl ? <img className="rail-avatar" src={user.avatarUrl} alt="" /> : <Icon name="github" size={19} />}
-      </RailBtn>
-      <RailBtn icon="gear" label="Settings" hint="⌘," onClick={() => onPrefs('general')} />
-    </nav>
+      <button className="command-center" onClick={onCommand} title={`Search commands, repositories and branches (${MOD}P)`}>
+        <Icon name="search" size={13} />
+        <span className="cc-title">{title}</span>
+        {detail && <span className="cc-detail">{detail}</span>}
+        <kbd className="cc-key">{MOD}P</kbd>
+      </button>
+      <div className="topbar-side right">
+        {layout.map((b) => (
+          <BarBtn key={b.id} icon={b.icon} label={b.label} hint={b.hint} on={b.on} disabled={b.disabled} onClick={b.onClick} />
+        ))}
+        <span className="bar-sep" />
+        <BarBtn label={account ? account.label : 'Accounts'} onClick={onAccount} className="bar-account">
+          {account && account.avatarUrl ? <img className="bar-avatar" src={account.avatarUrl} alt="" /> : <Icon name="user" size={16} />}
+        </BarBtn>
+        <BarBtn icon="gear" label="Settings" hint={`${MOD},`} onClick={onSettings} />
+      </div>
+    </header>
+  );
+}
+
+// The view switcher at the top of the side card (VS Code's activity bar, placed on top).
+function ActivityStrip({ view, hasRepo, lpBadge, onView }) {
+  const items = [
+    { id: 'repositories', icon: 'list', label: 'Repositories', hint: `${ALT_MOD}1` },
+    { id: 'launchpad', icon: 'radar', label: 'Radar', hint: `${ALT_MOD}2`, sub: 'pull requests, issues and uncommitted work', badge: lpBadge },
+    { id: 'repo', icon: 'branch', label: 'Graph', hint: `${ALT_MOD}3`, disabled: !hasRepo },
+  ];
+  return (
+    <div className="activity" role="tablist">
+      {items.map((it) => (
+        <button
+          key={it.id}
+          role="tab"
+          aria-selected={view === it.id}
+          className={`act${view === it.id ? ' on' : ''}`}
+          disabled={it.disabled}
+          onClick={() => onView(it.id)}
+          title={`${it.label} (${it.hint})${it.sub ? ` · ${it.sub}` : ''}`}
+        >
+          <Icon name={it.icon} size={17} />
+          {it.badge ? <span className="act-badge">{it.badge > 99 ? '99+' : it.badge}</span> : null}
+        </button>
+      ))}
+      <div className="act-fill" />
+    </div>
+  );
+}
+
+function SideTitle({ title, actions = [] }) {
+  return (
+    <div className="side-title">
+      <span>{title}</span>
+      <div className="side-title-actions">
+        {actions.map((a) => (
+          <button key={a.label} className="icon-btn" title={a.label} onClick={a.onClick}>
+            <Icon name={a.icon} size={14} />
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// The side card for Repositories and Radar: open tabs, favorites and recent repositories.
+function QuickList({ settings, active, onOpen, onClose }) {
+  const [folded, setFolded] = useState({});
+  const recent = (settings.recent || []).map((r) => r.path).filter((p) => !settings.tabs.includes(p)).slice(0, 12);
+  const favs = (settings.favorites || []).filter((p) => !settings.tabs.includes(p));
+  const sections = [
+    { id: 'open', title: 'Open', items: settings.tabs, closable: true },
+    { id: 'favorites', title: 'Favorites', items: favs },
+    { id: 'recent', title: 'Recent', items: recent },
+  ].filter((sct) => sct.items.length);
+  if (!sections.length) return <div className="quick-empty">Repositories you open show up here.</div>;
+  return (
+    <div className="quick sb-scroll">
+      {sections.map((sct) => (
+        <div key={sct.id} className="quick-sec">
+          <div className="sb-head" onClick={() => setFolded((f) => ({ ...f, [sct.id]: !f[sct.id] }))}>
+            <Icon name={folded[sct.id] ? 'chevronRight' : 'chevronDown'} size={13} className="sb-caret" />
+            <span className="sb-title">{sct.title}</span>
+            <span className="sb-count">{sct.items.length}</span>
+          </div>
+          {!folded[sct.id] &&
+            sct.items.map((p) => (
+              <div key={p} className={`quick-row${p === active ? ' on' : ''}`} onClick={() => onOpen(p)} title={p}>
+                <Icon name={(settings.favorites || []).includes(p) ? 'star' : 'folder'} size={13} className="quick-icon" />
+                <span className="quick-name">{basename(p)}</span>
+                <span className="quick-dir">{basename(p.replace(/[\\/][^\\/]+$/, ''))}</span>
+                {sct.closable && (
+                  <button
+                    className="icon-btn quick-close"
+                    title="Close tab"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onClose(p);
+                    }}
+                  >
+                    <Icon name="x" size={11} />
+                  </button>
+                )}
+              </div>
+            ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function StatusItem({ icon, children, title, onClick, tone, spin }) {
+  return (
+    <button className={`sb-it${tone ? ` ${tone}` : ''}${onClick ? '' : ' static'}`} title={title} onClick={onClick} tabIndex={onClick ? 0 : -1}>
+      {icon && <Icon name={icon} size={13} className={spin ? 'spin' : ''} />}
+      {children}
+    </button>
+  );
+}
+
+// Along the bottom, like VS Code's: the branch and its sync state on the left, the app on the right.
+function StatusBar({ root, view, status, account, onRepoMenu, onAccount, version }) {
+  const s = status;
+  const send = (id) => () => bus.emit('menu', id);
+  const repoView = view === 'repo' && root && s;
+  return (
+    <footer className="statusbar">
+      <div className="sbar-side">
+        {repoView ? (
+          <>
+            <StatusItem icon="branch" title="Switch branch" onClick={() => bus.emit('open-branch-picker')}>
+              {s.branch || (s.head ? `detached ${s.head.slice(0, 7)}` : 'no commits yet')}
+            </StatusItem>
+            {s.remotes > 0 && (
+              <StatusItem
+                icon="sync"
+                spin={!!s.busy && /^(Fetch|Pull|Push)/.test(s.busy)}
+                title={s.behind ? `Pull ${s.behind} commit${s.behind === 1 ? '' : 's'}` : s.ahead ? `Push ${s.ahead} commit${s.ahead === 1 ? '' : 's'}` : 'Fetch'}
+                onClick={send(s.behind ? 'pull' : s.ahead ? 'push' : 'fetch')}
+              >
+                {s.behind > 0 && <span>{s.behind}↓</span>}
+                {s.ahead > 0 && <span>{s.ahead}↑</span>}
+              </StatusItem>
+            )}
+            {s.state && (
+              <StatusItem icon="merge" tone="warn" title={`A ${s.state} is in progress`}>
+                {s.state === 'am' ? 'Applying patches' : `${s.state[0].toUpperCase()}${s.state.slice(1)} in progress`}
+              </StatusItem>
+            )}
+            {s.bisect && <StatusItem icon="target" tone="warn" title="Bisecting">Bisecting</StatusItem>}
+            {s.conflicts > 0 && (
+              <StatusItem icon="alert" tone="danger" title="Show the conflicted files" onClick={send('show-wip')}>
+                {s.conflicts} conflict{s.conflicts === 1 ? '' : 's'}
+              </StatusItem>
+            )}
+            {s.changes > 0 && (
+              <StatusItem icon="edit" title="Show uncommitted changes" onClick={send('show-wip')}>
+                {s.changes} change{s.changes === 1 ? '' : 's'}
+              </StatusItem>
+            )}
+            {s.busy && !/^(Fetch|Pull|Push)/.test(s.busy) && <StatusItem icon="refresh" spin>{s.busy}…</StatusItem>}
+          </>
+        ) : root && view !== 'repo' ? (
+          <StatusItem icon="folder" title="Back to the graph" onClick={onRepoMenu}>
+            {basename(root)}
+          </StatusItem>
+        ) : null}
+      </div>
+      <div className="sbar-side right">
+        {repoView && (
+          <StatusItem icon="terminal" title={`Toggle terminal (⌃\`)`} onClick={send('toggle-terminal')}>
+            Terminal
+          </StatusItem>
+        )}
+        <StatusItem icon="user" title="Accounts" onClick={onAccount}>
+          {account ? account.short : 'Sign in'}
+        </StatusItem>
+        <StatusItem icon="heart" title="Burl is free and open source. Sponsor it on GitHub" onClick={() => app.openExternal('https://github.com/sponsors/vadimegorov13')}>
+          Burl {version}
+        </StatusItem>
+      </div>
+    </footer>
   );
 }
 
 // ------------------------------------------------------------------ tabs (repositories only)
 
-function TitleBar({ tabs, active, favorites, onSelect, onClose, onReorder, onTabMenu, plusRef, onPlus, chooserOpen }) {
+function RepoTabs({ tabs, active, favorites, onSelect, onClose, onReorder, onTabMenu, plusRef, onPlus, chooserOpen }) {
   const scroller = useRef(null);
   const listBtn = useRef(null);
   const dragFrom = useRef(null);
@@ -147,7 +322,7 @@ function TitleBar({ tabs, active, favorites, onSelect, onClose, onReorder, onTab
   };
 
   return (
-    <div className="titlebar">
+    <div className="rtabs">
       <div className={`tabs-wrap${edges.left ? ' fade-left' : ''}${edges.right ? ' fade-right' : ''}`}>
         {edges.left && (
           <button
@@ -320,6 +495,10 @@ export default function App() {
   const plusRef = useRef(null);
   const saveTimer = useRef(null);
   const pending = useRef({});
+  const [version, setVersion] = useState('');
+  useEffect(() => {
+    app.appInfo().then((i) => setVersion(i.version)).catch(() => {});
+  }, []);
 
   const loadGh = useCallback(
     () =>
@@ -347,7 +526,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    Promise.all([app.getSettings(), app.homeDir()]).then(([s, h]) => {
+    Promise.all([app.getSettings(), app.homeDir()]).then(([s0, h]) => {
+      const look = lookMigration(s0);
+      const s = look ? { ...s0, ...look } : s0;
+      if (look) app.updateSettings(look);
       const n = normalize(s);
       settingsRef.current = n;
       setSettings(n);
@@ -689,6 +871,57 @@ export default function App() {
     if (!avatarsOn) clearAvatars();
   }, [avatarsOn]);
 
+  // ---------------------------------------------------------------- back / forward
+  const activeRoot = settings && settings.activeTab && settings.tabs.includes(settings.activeTab) ? settings.activeTab : null;
+  const repoStatus = useRepoStatus(activeRoot);
+  useTerminals();
+  const navHist = useRef({ list: [], i: -1, moving: false });
+  const [, bumpNav] = useState(0);
+  const locView = settings ? settings.view : null;
+  const locTab = settings ? settings.activeTab : null;
+  useEffect(() => {
+    if (!locView) return;
+    const h = navHist.current;
+    if (h.moving) {
+      h.moving = false;
+      return;
+    }
+    const cur = h.list[h.i];
+    if (cur && cur.view === locView && (locView !== 'repo' || cur.tab === locTab)) return;
+    h.list = [...h.list.slice(0, h.i + 1), { view: locView, tab: locTab }].slice(-60);
+    h.i = h.list.length - 1;
+    bumpNav((n) => n + 1);
+  }, [locView, locTab]);
+  const goNav = useCallback(
+    (d) => {
+      const h = navHist.current;
+      const s = settingsRef.current;
+      let j = h.i + d;
+      // skip places that are gone (a closed tab)
+      while (h.list[j] && h.list[j].view === 'repo' && !s.tabs.includes(h.list[j].tab)) j += d;
+      const loc = h.list[j];
+      if (!loc) return;
+      h.i = j;
+      h.moving = true;
+      update(loc.view === 'repo' ? { view: 'repo', activeTab: loc.tab } : { view: loc.view });
+      bumpNav((n) => n + 1);
+    },
+    [update],
+  );
+  useEffect(() => {
+    const onKey = (e) => {
+      const t = e.target;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+      const back = IS_MAC ? e.metaKey && !e.shiftKey && !e.altKey && e.key === '[' : e.altKey && e.key === 'ArrowLeft';
+      const fwd = IS_MAC ? e.metaKey && !e.shiftKey && !e.altKey && e.key === ']' : e.altKey && e.key === 'ArrowRight';
+      if (!back && !fwd) return;
+      e.preventDefault();
+      goNav(back ? -1 : 1);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [goNav]);
+
   if (!settings) return <div className="app" />;
   const view = settings.view;
   const active = settings.activeTab && settings.tabs.includes(settings.activeTab) ? settings.activeTab : null;
@@ -704,66 +937,140 @@ export default function App() {
       ).length
     : 0;
 
+  // Back and forward through the views and repositories you've looked at.
+  const hist = navHist.current;
+  const history = {
+    canBack: hist.i > 0,
+    canForward: hist.i < hist.list.length - 1,
+    back: () => goNav(-1),
+    forward: () => goNav(1),
+  };
+
+  const status = repoStatus;
+  const account = gh && gh.signedIn && gh.user ? { label: `GitHub: @${gh.user.login}`, short: gh.user.login, avatarUrl: gh.user.avatarUrl } : null;
+  const sideWidth = Math.max(170, Math.min(520, Number(settings.sidebarWidth) || 240));
+  const terminalOn = !!(active && termState(active).open);
+  const layout = [
+    { id: 'side', icon: 'layoutSidebarLeft', label: settings.sidebarCollapsed ? 'Show side bar' : 'Hide side bar', hint: `${MOD}B`, on: !settings.sidebarCollapsed, onClick: () => update({ sidebarCollapsed: !settingsRef.current.sidebarCollapsed }) },
+    { id: 'term', icon: 'layoutPanel', label: 'Toggle terminal', hint: '⌃`', on: terminalOn, disabled: view !== 'repo', onClick: () => bus.emit('menu', 'toggle-terminal') },
+    { id: 'panel', icon: 'layoutSidebarRight', label: settings.panelCollapsed ? 'Show details' : 'Hide details', hint: `⇧${MOD}J`, on: !settings.panelCollapsed, disabled: view !== 'repo', onClick: () => update({ panelCollapsed: !settingsRef.current.panelCollapsed }) },
+  ];
+  const ccTitle = view === 'repo' && active ? basename(active) : view === 'launchpad' ? 'Radar' : 'Repositories';
+  const ccDetail = view === 'repo' && status ? status.branch || (status.head ? `detached at ${status.head.slice(0, 7)}` : null) : null;
+
+  const activity = <ActivityStrip view={view} hasRepo={!!active} lpBadge={lpBadge} onView={setView} />;
+  const repoTabs = (
+    <RepoTabs
+      tabs={settings.tabs}
+      active={view === 'repo' ? active : null}
+      favorites={settings.favorites || []}
+      onSelect={(t) => update({ activeTab: t, view: 'repo' })}
+      onClose={closeTab}
+      onReorder={reorder}
+      onTabMenu={tabMenu}
+      plusRef={plusRef}
+      onPlus={() => (chooser ? setChooser(null) : openChooser())}
+      chooserOpen={!!chooser}
+    />
+  );
+  const repoSide = (
+    <>
+      {activity}
+      <SideTitle
+        title={active ? basename(active) : 'Repository'}
+        actions={[
+          { label: 'New branch…', icon: 'plus', onClick: () => bus.emit('menu', 'branch') },
+          { label: 'Fetch', icon: 'refresh', onClick: () => bus.emit('menu', 'fetch') },
+        ]}
+      />
+    </>
+  );
+
   return (
-    <div className="app">
-      <Rail
-        view={view}
-        hasRepo={!!active}
-        activeName={active ? basename(active) : ''}
-        lpBadge={lpBadge}
-        gh={gh}
-        onView={setView}
-        onPrefs={(section) => setPrefs(section)}
+    <div className={`app vs${IS_MAC ? ' mac' : ' framed'}`}>
+      <TopBar
+        title={ccTitle}
+        detail={ccDetail}
+        nav={history}
+        layout={layout}
+        account={account}
+        onCommand={() => setPalette(true)}
+        onAccount={() => setPrefs('github')}
+        onSettings={() => setPrefs('general')}
       />
-      <div className="app-col">
-      <TitleBar
-        tabs={settings.tabs}
-        active={view === 'repo' ? active : null}
-        favorites={settings.favorites || []}
-        onSelect={(t) => update({ activeTab: t, view: 'repo' })}
-        onClose={closeTab}
-        onReorder={reorder}
-        onTabMenu={tabMenu}
-        plusRef={plusRef}
-        onPlus={() => (chooser ? setChooser(null) : openChooser())}
-        chooserOpen={!!chooser}
-      />
-      <div className="app-main">
-        {lic && lic.locked && <TrialEnded lic={lic} onEnterKey={() => setPrefs('licence')} />}
-        <div className="app-body" style={lic && lic.locked ? { display: 'none' } : undefined}>
-          {/* The repository stays mounted while you look at other views, so its state is kept. */}
-          {active && (
-            <div className="view-pane" style={view === 'repo' ? undefined : { display: 'none' }}>
-              <RepoView
-                key={active}
-                root={active}
-                settings={settings}
-                updateSettings={update}
-                onCloseTab={() => closeTab(active)}
-                onOpenPath={openPath}
-                onShowRepos={() => setView('repositories')}
-                onOpenDialog={openDialog}
-              />
-            </div>
-          )}
-          {view === 'launchpad' && (
-            <Launchpad settings={settings} update={update} gh={gh} onOpenPath={openPath} onSignIn={() => setPrefs('github')} lp={lp} onRefresh={refreshLaunchpad} />
-          )}
-          {view === 'repositories' && (
-            <Home
+      <div className="workbench">
+        {/* The repository stays mounted while you look at other views, so its state is kept. */}
+        {active && (
+          <div className="view-pane" style={view === 'repo' && !(lic && lic.locked) ? undefined : { display: 'none' }}>
+            <RepoView
+              key={active}
+              root={active}
               settings={settings}
-              update={update}
-              home={home}
+              updateSettings={update}
+              onCloseTab={() => closeTab(active)}
               onOpenPath={openPath}
+              onShowRepos={() => setView('repositories')}
               onOpenDialog={openDialog}
-              onClone={cloneDialog}
-              onInit={initDialog}
-              onScan={() => setScan({})}
+              sideTop={view === 'repo' ? repoSide : null}
+              tabs={view === 'repo' ? repoTabs : null}
             />
-          )}
-        </div>
+          </div>
+        )}
+        {(view !== 'repo' || (lic && lic.locked)) && (
+          <div className="repo-main">
+            {!settings.sidebarCollapsed && (
+              <div className="card side-card" style={{ width: sideWidth }}>
+                {activity}
+                {view === 'launchpad' ? (
+                  <SideTitle title="Radar" actions={[{ label: 'Refresh', icon: 'refresh', onClick: refreshLaunchpad }]} />
+                ) : (
+                  <SideTitle
+                    title="Repositories"
+                    actions={[
+                      { label: 'Open a repository…', icon: 'folder', onClick: openDialog },
+                      { label: 'Clone…', icon: 'download', onClick: cloneDialog },
+                    ]}
+                  />
+                )}
+                <QuickList settings={settings} active={active} onOpen={openPath} onClose={closeTab} />
+              </div>
+            )}
+            <div className="center card main-card">
+              {repoTabs}
+              {lic && lic.locked ? (
+                <TrialEnded lic={lic} onEnterKey={() => setPrefs('licence')} />
+              ) : (
+                <div className="app-body">
+                  {view === 'launchpad' && (
+                    <Launchpad settings={settings} update={update} gh={gh} onOpenPath={openPath} onSignIn={() => setPrefs('github')} lp={lp} onRefresh={refreshLaunchpad} />
+                  )}
+                  {view === 'repositories' && (
+                    <Home
+                      settings={settings}
+                      update={update}
+                      home={home}
+                      onOpenPath={openPath}
+                      onOpenDialog={openDialog}
+                      onClone={cloneDialog}
+                      onInit={initDialog}
+                      onScan={() => setScan({})}
+                    />
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
-      </div>
+      <StatusBar
+        root={active}
+        view={view}
+        status={status}
+        account={account}
+        version={version}
+        onRepoMenu={() => setView('repo')}
+        onAccount={() => setPrefs('github')}
+      />
       {chooser && (
         <Popover anchor={chooser} onClose={() => setChooser(null)} ignore={plusRef.current} className="picker-pop" width={360}>
           <RepoChooser

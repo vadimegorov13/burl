@@ -296,7 +296,7 @@ function Appearance({ settings, update }) {
     update({ customTheme: next, ...('accent' in patch ? { accent: null } : {}), ...(follow ? (next.mode === 'light' ? { themeLight: 'custom' } : { themeDark: 'custom' }) : { theme: 'custom' }) });
   };
 
-  const isSelected = (id) => (follow ? settings.themeLight === id || settings.themeDark === id : (settings.theme || 'burl-dark') === id);
+  const isSelected = (id) => (follow ? settings.themeLight === id || settings.themeDark === id : (settings.theme || 'dark-modern') === id);
   const cards = [...THEMES, ...(custom ? [{ id: 'custom', name: 'Custom', ...custom }] : [])];
 
   return (
@@ -309,11 +309,11 @@ function Appearance({ settings, update }) {
         <div className="follow-pickers">
           <div>
             <span className="pref-hint">Light mode uses</span>
-            <Select value={settings.themeLight || 'burl-light'} width={200} onChange={(v) => update({ themeLight: v })} options={cards.map((t) => ({ value: t.id, label: t.name }))} />
+            <Select value={settings.themeLight || 'light-modern'} width={200} onChange={(v) => update({ themeLight: v })} options={cards.map((t) => ({ value: t.id, label: t.name }))} />
           </div>
           <div>
             <span className="pref-hint">Dark mode uses</span>
-            <Select value={settings.themeDark || 'burl-dark'} width={200} onChange={(v) => update({ themeDark: v })} options={cards.map((t) => ({ value: t.id, label: t.name }))} />
+            <Select value={settings.themeDark || 'dark-modern'} width={200} onChange={(v) => update({ themeDark: v })} options={cards.map((t) => ({ value: t.id, label: t.name }))} />
           </div>
         </div>
       )}
@@ -389,7 +389,7 @@ function Appearance({ settings, update }) {
               <ColorField label="Accent" value={custom.accent} onChange={(c) => editCustom({ accent: c })} />
             </div>
             <div className="custom-actions">
-              <button className="link-btn" onClick={() => update({ customTheme: null, theme: active.dark ? 'burl-dark' : 'burl-light' })}>
+              <button className="link-btn" onClick={() => update({ customTheme: null, theme: active.dark ? 'dark-modern' : 'light-modern' })}>
                 Delete custom theme
               </button>
             </div>

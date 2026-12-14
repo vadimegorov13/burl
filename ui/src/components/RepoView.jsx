@@ -14,6 +14,7 @@ import { stateFor as termState, toggle as toggleTerminal, setOpen as setTerminal
 import { installPointerDrag } from '../lib/pointerDrag.js';
 import { sourceFromKey, targetFromKey, canDrop, dropHint, textFor, shellQuote } from '../lib/refDrop.js';
 import { current } from '../current.js';
+import { setRepoStatus, clearRepoStatus, summarize } from '../status.js';
 import Sidebar from './Sidebar.jsx';
 import Graph from './Graph.jsx';
 import WipPanel from './WipPanel.jsx';
@@ -207,6 +208,9 @@ function Toolbar({ root, snap, busy, actions, onCloseTab, settings, updateSettin
   const close = useCallback(() => setOpen(null), []);
   const toggle = (which, ref) => setOpen((o) => (o && o.which === which ? null : { which, anchor: ref.current.getBoundingClientRect() }));
   const isFav = (settings.favorites || []).includes(root);
+  // the status bar's branch and repository items open these pickers
+  useEffect(() => bus.on('open-branch-picker', () => branchBtn.current && toggle('branch', branchBtn)), []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => bus.on('open-repo-picker', () => repoBtn.current && toggle('repo', repoBtn)), []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const repoContext = async (e) => {
     e.preventDefault();
@@ -238,18 +242,16 @@ function Toolbar({ root, snap, busy, actions, onCloseTab, settings, updateSettin
           onContextMenu={repoContext}
           title={root}
         >
-          <span className="tb-pick-label">repository</span>
           <span className="tb-pick-value">
-            {isFav && <Icon name="star" size={11} className="tb-fav" />}
-            {basename(root)} <Icon name="chevronDown" size={12} className="tb-chev" />
+            <Icon name={isFav ? 'star' : 'folder'} size={13} className={isFav ? 'tb-fav' : 'tb-pick-icon'} />
+            {basename(root)} <Icon name="chevronDown" size={11} className="tb-chev" />
           </span>
         </button>
-        <Icon name="chevronRight" size={14} className="tb-crumb" />
+        <Icon name="chevronRight" size={12} className="tb-crumb" />
         <button ref={branchBtn} className={`tb-pick${open && open.which === 'branch' ? ' open' : ''}`} onClick={() => toggle('branch', branchBtn)}>
-          <span className="tb-pick-label">branch</span>
           <span className="tb-pick-value">
-            <Icon name="branch" size={13} />
-            {snap.branch || (snap.head ? `detached at ${shortHash(snap.head)}` : 'no commits yet')} <Icon name="chevronDown" size={12} className="tb-chev" />
+            <Icon name="branch" size={13} className="tb-pick-icon" />
+            {snap.branch || (snap.head ? `detached at ${shortHash(snap.head)}` : 'no commits yet')} <Icon name="chevronDown" size={11} className="tb-chev" />
           </span>
         </button>
         {open && open.which === 'repo' && (
@@ -465,7 +467,7 @@ function NoticeBanner({ icon, children, action }) {
   );
 }
 
-export default function RepoView({ root, settings, updateSettings, onCloseTab, onOpenPath, onShowRepos, onOpenDialog }) {
+export default function RepoView({ root, settings, updateSettings, onCloseTab, onOpenPath, onShowRepos, onOpenDialog, sideTop = null, tabs = null, active = true }) {
   const [snap, setSnap] = useState(null);
   const [loadError, setLoadError] = useState(null);
   const [selection, setSelection] = useState(null);
@@ -485,6 +487,12 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
   const filterKey = JSON.stringify(filter);
   const filterRef = useRef(filter);
   filterRef.current = filter;
+
+  // The status bar (in App) shows the branch, sync state and changes of this repository.
+  useEffect(() => {
+    setRepoStatus(root, summarize(snap, busy && (busy.label || busy)));
+  }, [root, snap, busy]);
+  useEffect(() => () => clearRepoStatus(root), [root]);
 
   const refresh = useCallback(async () => {
     const seq = ++seqRef.current;
@@ -761,8 +769,20 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
   useRefDrag(repoRef, !!snap, getSnap, actions, root);
 
   if (!snap) {
+    // While loading (or when it can't be read) the cards and tabs stay where they are.
+    const shell = (content) => (
+      <div className="repo">
+        <div className="repo-main">
+          {!settings.sidebarCollapsed && <div className="card side-card" style={{ width: clamp(settings.sidebarWidth, 170, 520) }}>{sideTop}</div>}
+          <div className="center card main-card">
+            {tabs}
+            {content}
+          </div>
+        </div>
+      </div>
+    );
     if (loadError) {
-      return (
+      return shell(
         <div className="center-message">
           <Icon name="alert" size={28} />
           <h2>Couldn’t open {basename(root)}</h2>
@@ -772,13 +792,13 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
             <button className="btn" onClick={refresh}>Try again</button>
             <button className="btn primary" onClick={onCloseTab}>Close tab</button>
           </div>
-        </div>
+        </div>,
       );
     }
-    return (
+    return shell(
       <div className="center-message">
         <Spinner size={22} />
-      </div>
+      </div>,
     );
   }
 
@@ -793,21 +813,23 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
     return i == null ? null : laneColor(layout.rows[i].color);
   };
 
-  return (
-    <div className="repo" ref={repoRef}>
-      <Toolbar
-        root={root}
-        snap={snap}
-        busy={busy}
-        actions={actions}
-        onCloseTab={onCloseTab}
-        settings={settings}
-        updateSettings={updateSettings}
-        onOpenPath={onOpenPath}
-        onShowRepos={onShowRepos}
-        onOpenDialog={onOpenDialog}
-        terminalOpen={terminalOpen}
-      />
+  const toolbar = (
+    <Toolbar
+      root={root}
+      snap={snap}
+      busy={busy}
+      actions={actions}
+      onCloseTab={onCloseTab}
+      settings={settings}
+      updateSettings={updateSettings}
+      onOpenPath={onOpenPath}
+      onShowRepos={onShowRepos}
+      onOpenDialog={onOpenDialog}
+      terminalOpen={terminalOpen}
+    />
+  );
+  const banners = (
+    <>
       {snap.state && <OpBanner snap={snap} actions={actions} />}
       {snap.bisect && <BisectBanner snap={snap} message={bisectMessage} actions={actions} />}
       {snap.lfs && snap.lfs.used && !snap.lfs.installed && (
@@ -828,9 +850,17 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
           )}
         </NoticeBanner>
       )}
+    </>
+  );
+
+  return (
+    <div className="repo" ref={repoRef}>
       <div className="repo-main">
         {!sidebarCollapsed && (
-          <Sidebar width={sidebarWidth} snap={snap} actions={actions} selection={selection} onSelectCommit={selectCommit} colorOf={colorOf} />
+          <div className="card side-card" style={{ width: sidebarWidth }}>
+            {sideTop}
+            <Sidebar width={sidebarWidth} snap={snap} actions={actions} selection={selection} onSelectCommit={selectCommit} colorOf={colorOf} />
+          </div>
         )}
         <Resizer
           side="left"
@@ -841,7 +871,10 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
           onChange={(w) => updateSettings({ sidebarWidth: w })}
           onCollapse={(c) => updateSettings({ sidebarCollapsed: c })}
         />
-        <div className="center">
+        <div className="center card main-card">
+          {tabs}
+          {toolbar}
+          {banners}
           <div className="center-main">
           <Graph
             snap={snap}
@@ -913,7 +946,7 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
           onCollapse={(c) => updateSettings({ panelCollapsed: c })}
         />
         {!panelCollapsed && (
-          <div className="panel" style={{ width: panelWidth }}>
+          <div className="panel card detail-card" style={{ width: panelWidth }}>
             <button className="panel-fold" title="Hide details (⇧⌘J) · click any commit to bring it back" onClick={() => updateSettings({ panelCollapsed: true })}>
               <Icon name="chevronRight" size={13} />
             </button>

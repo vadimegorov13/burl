@@ -140,16 +140,7 @@ textarea {
   flex-direction: column;
 }
 
-.titlebar {
-  height: 38px;
-  flex: none;
-  background: var(--bg-deep);
-  border-bottom: 1px solid var(--border);
-  padding-left: 80px;
-  display: flex;
-  align-items: flex-end;
-  -webkit-app-region: drag;
-}
+
 
 .tabs {
   display: flex;
@@ -3851,95 +3842,27 @@ p.pref-hint {
   flex-direction: column;
 }
 
-.rail {
-  width: 66px;
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  padding: 10px 0 10px;
-  background: var(--bg-deep);
-  border-right: 1px solid var(--border);
-}
 
-.rail-spacer {
-  flex: 1;
-}
 
-.rail-btn {
-  width: 56px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  padding: 8px 0 6px;
-  border-radius: 9px;
-  color: var(--text-faint);
-  position: relative;
-}
 
-.rail-btn:hover {
-  color: var(--text);
-  background: color-mix(in srgb, var(--overlay) 4%, transparent);
-}
 
-.rail-btn.on {
-  color: var(--text);
-  background: var(--bg-active);
-}
 
-.rail-btn.on::before {
-  content: '';
-  position: absolute;
-  left: -5px;
-  top: 10px;
-  bottom: 10px;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: var(--accent);
-}
 
-.rail-btn.on .icon {
-  color: var(--accent);
-}
 
-.rail-icon {
-  position: relative;
-  height: 22px;
-  display: grid;
-  place-items: center;
-}
 
-.rail-label {
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-}
 
-.rail-badge {
-  position: absolute;
-  top: -6px;
-  left: 12px;
-  min-width: 17px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 8px;
-  background: var(--danger);
-  color: #fff;
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 16px;
-  text-align: center;
-  box-shadow: 0 0 0 2px var(--bg-deep);
-}
 
-.rail-avatar {
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  box-shadow: 0 0 0 1.5px var(--border-strong);
-}
+
+
+
+
+
+
+
+
+
+
+
 
 .tab-new {
   width: auto;
@@ -4206,17 +4129,11 @@ body:not(.resizing):not(.resizing-v):not(.ref-dragging) .resizer:hover::after,
    The rail's right border sits at x = 75px; the tab strip starts exactly there so the
    first tab's left edge continues the line down into the repository view. */
 
-.rail {
-  width: 76px;
-}
 
-.rail-btn {
-  width: 62px;
-}
 
-.titlebar {
-  padding-left: 75px;
-}
+
+
+
 
 .tabs {
   gap: 0;
@@ -4687,25 +4604,9 @@ body:not(.resizing):not(.resizing-v):not(.ref-dragging) .resizer:hover::after,
    The rail runs the full window height; the macOS window buttons sit stacked at its
    top, so the tab strip starts right at the rail's edge. */
 
-.app {
-  flex-direction: row;
-}
 
-.app-col {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
 
-.rail {
-  width: 52px;
-  padding: 0 0 12px;
-  gap: 4px;
-  position: relative;
-  z-index: 50;
-  -webkit-app-region: drag;
-}
+
 
 .wc {
   display: flex;
@@ -4778,86 +4679,27 @@ body:not(.resizing):not(.resizing-v):not(.ref-dragging) .resizer:hover::after,
   background: #28c840;
 }
 
-.rail-nav {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  margin-top: 20px;
-}
 
-.rail-btn {
-  width: 38px;
-  height: 38px;
-  padding: 0;
-  display: grid;
-  place-items: center;
-  border-radius: 10px;
-  color: var(--text-faint);
-  -webkit-app-region: no-drag;
-}
 
-.rail-btn.on {
-  background: color-mix(in srgb, var(--accent) 15%, transparent);
-}
 
-.rail-btn.on::before {
-  left: -7px;
-  top: 9px;
-  bottom: 9px;
-}
 
-.rail-badge {
-  top: 3px;
-  left: auto;
-  right: 1px;
-}
 
-.rail-avatar {
-  width: 26px;
-  height: 26px;
-}
 
-.rail-tip {
-  position: absolute;
-  left: calc(100% + 10px);
-  top: 50%;
-  transform: translateY(-50%);
-  padding: 6px 10px;
-  border-radius: 7px;
-  background: var(--bg-pop);
-  border: 1px solid var(--border-pop);
-  box-shadow: 0 8px 24px color-mix(in srgb, var(--shadow) 45%, transparent);
-  color: var(--text);
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-  text-align: left;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 0.12s;
-}
 
-.rail-tip small {
-  display: block;
-  margin-top: 2px;
-  font-size: 11px;
-  font-weight: 400;
-  color: var(--text-faint);
-}
 
-.rail-btn:hover .rail-tip {
-  opacity: 1;
-  transition-delay: 0.3s;
-}
+
+
+
+
+
+
+
+
+
 
 /* ================================================================ tabs merge into the view below */
 
-.titlebar {
-  padding-left: 0;
-  border-bottom: 0;
-  box-shadow: inset 0 -1px 0 var(--border);
-}
+
 
 .tab {
   top: 0;
@@ -5197,9 +5039,7 @@ body.resizing-v * {
   right: 4px;
 }
 
-.titlebar {
-  align-items: flex-end;
-}
+
 
 .tab-new {
   flex: none;
@@ -6862,4 +6702,873 @@ textarea.drop-here,
 body.ref-dragging .sb-item:hover:not(.drop-here):not(.selected),
 body.ref-dragging .g-row:hover:not(.drop-here):not(.selected) {
   background: none;
+}
+
+/* ================================================================ VS Code-style workbench (2026-12)
+   The look of VS Code's current modern theme: one colour for the window, the
+   title bar and the status bar (--bg-deep); the side bar, the main view and the
+   details as rounded, bordered cards a few pixels apart; title-case headings;
+   quiet icon buttons that light up on hover. docs/DESIGN.md has the rules. */
+
+:root {
+  --card-radius: 8px;
+  --gap: 6px;
+  --radius: 5px;
+}
+
+body {
+  font-size: 13px;
+}
+
+.app.vs {
+  background: var(--bg-deep);
+}
+
+/* ---------------------------------------------------------------- title bar */
+
+.topbar {
+  height: 40px;
+  flex: none;
+  display: grid;
+  grid-template-columns: 1fr minmax(220px, 560px) 1fr;
+  align-items: center;
+  gap: 10px;
+  padding: 0 8px;
+  background: var(--bg-deep);
+  -webkit-app-region: drag;
+}
+
+.app.framed .topbar {
+  height: 36px;
+}
+
+.topbar-side {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.topbar-side.right {
+  justify-content: flex-end;
+}
+
+.topbar button,
+.topbar .wc {
+  -webkit-app-region: no-drag;
+}
+
+.topbar .wc {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 0 14px 0 6px;
+  margin: 0;
+  position: static;
+}
+
+.topbar .wc-btn {
+  width: 12px;
+  height: 12px;
+}
+
+.topbar .wc-spacer {
+  width: 8px;
+  height: 1px;
+}
+
+.bar-btn {
+  width: 28px;
+  height: 26px;
+  flex: none;
+  border-radius: var(--radius);
+  display: grid;
+  place-items: center;
+  color: var(--text-dim);
+}
+
+.bar-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.bar-btn.on {
+  color: var(--text);
+}
+
+.bar-btn:disabled {
+  opacity: 0.35;
+}
+
+.bar-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 5px;
+  background: var(--border);
+}
+
+.bar-avatar {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: block;
+}
+
+.command-center {
+  height: 26px;
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 6px 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--overlay) 2.5%, var(--bg-deep));
+  color: var(--text-dim);
+  font-size: 12.5px;
+}
+
+.command-center:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+.command-center > .icon {
+  flex: none;
+  color: var(--text-faint);
+}
+
+.cc-title {
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.cc-detail {
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.cc-detail::before {
+  content: '— ';
+}
+
+.cc-key {
+  margin-left: auto;
+  flex: none;
+  font: 11px var(--font);
+  color: var(--text-faint);
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--overlay) 5%, transparent);
+}
+
+/* ---------------------------------------------------------------- the cards */
+
+.workbench {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0 var(--gap);
+}
+
+.workbench > .view-pane,
+.workbench > .repo-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.workbench .view-pane > .repo,
+.workbench .view-pane {
+  flex: 1;
+  min-width: 0;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--card-radius);
+  overflow: hidden;
+}
+
+.card.main-card {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg);
+  container-type: inline-size;
+}
+
+.card.side-card {
+  flex: none;
+}
+
+.card.side-card > .sidebar {
+  width: auto !important;
+  flex: 1;
+  min-height: 0;
+  border-right: 0;
+  background: transparent;
+}
+
+.card.detail-card {
+  border-left: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+
+.main-card > .app-body {
+  flex: 1;
+  min-height: 0;
+}
+
+/* the gaps between cards are the resize handles */
+.workbench .resizer {
+  width: var(--gap);
+  margin: 0;
+  flex: none;
+}
+
+.workbench .resizer::after {
+  left: calc(var(--gap) / 2 - 0.5px);
+}
+
+body:not(.resizing):not(.resizing-v):not(.ref-dragging) .workbench .resizer:hover::after,
+.workbench .resizer.dragging::after {
+  left: calc(var(--gap) / 2 - 1px);
+  top: 8px;
+  bottom: 8px;
+  border-radius: 1px;
+}
+
+.workbench .resizer.collapsed {
+  width: var(--gap);
+  background: none;
+  border: 0;
+}
+
+.workbench .resizer.collapsed:hover {
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+  border-radius: 3px;
+}
+
+.detail-card .panel-fold {
+  left: 3px;
+  transform: translate(0, -50%);
+  width: 14px;
+  height: 32px;
+  border-radius: 7px;
+}
+
+/* ---------------------------------------------------------------- side card: view strip, title */
+
+.activity {
+  flex: none;
+  height: 36px;
+  display: flex;
+  align-items: stretch;
+  background: var(--bg-elev2);
+  border-bottom: 1px solid var(--border);
+}
+
+.act {
+  width: 44px;
+  flex: none;
+  position: relative;
+  display: grid;
+  place-items: center;
+  color: var(--text-faint);
+}
+
+.act + .act::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 1px;
+  background: var(--border);
+}
+
+.act.on {
+  color: var(--text);
+  background: var(--bg-elev);
+  margin-bottom: -1px;
+  box-shadow: 1px 0 0 var(--border), -1px 0 0 var(--border);
+}
+
+.act:first-child.on {
+  box-shadow: 1px 0 0 var(--border);
+  border-top-left-radius: calc(var(--card-radius) - 1px);
+}
+
+.act.on::before,
+.act.on + .act::before {
+  display: none;
+}
+
+.act:hover:not(.on):not(:disabled) {
+  color: var(--text);
+}
+
+.act:disabled {
+  opacity: 0.35;
+}
+
+.act-badge {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 9.5px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+}
+
+.act-fill {
+  flex: 1;
+}
+
+.side-title {
+  flex: none;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px 0 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.side-title > span {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.side-title-actions {
+  display: flex;
+  gap: 1px;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+
+.side-card:hover .side-title-actions,
+.side-title-actions:focus-within {
+  opacity: 1;
+}
+
+.side-title-actions .icon-btn {
+  width: 24px;
+  height: 22px;
+}
+
+/* section headers in title case, like VS Code's "Open Editors" */
+.side-card .sb-head {
+  height: 24px;
+  padding: 0 8px 0 6px;
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--bg-elev);
+}
+
+.side-card .sb-head:hover {
+  color: var(--text);
+}
+
+.side-card .sb-count {
+  font-weight: 400;
+  color: var(--text-faint);
+}
+
+.side-card .sb-filter {
+  margin: 0 10px 6px;
+  height: 26px;
+  border-radius: var(--radius);
+  background: var(--bg-input);
+}
+
+/* repositories and Radar: what's open, favorites, recent */
+.quick {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding-bottom: 12px;
+}
+
+.quick-row {
+  height: 24px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 6px 0 26px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.quick-row:hover {
+  background: var(--bg-hover);
+}
+
+.quick-row.on {
+  background: var(--bg-active);
+}
+
+.quick-icon {
+  color: var(--text-faint);
+  flex: none;
+}
+
+.quick-row .tab-fav,
+.quick-row .icon[data-name='star'] {
+  color: var(--warn);
+}
+
+.quick-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.quick-dir {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quick-close {
+  width: 20px;
+  height: 20px;
+  opacity: 0;
+}
+
+.quick-row:hover .quick-close {
+  opacity: 1;
+}
+
+.quick-empty {
+  padding: 8px 14px;
+  color: var(--text-faint);
+}
+
+/* ---------------------------------------------------------------- main card: tabs and the breadcrumb bar */
+
+.rtabs {
+  flex: none;
+  height: 35px;
+  display: flex;
+  align-items: stretch;
+  background: color-mix(in srgb, var(--overlay) 1.5%, var(--bg));
+  border-bottom: 1px solid var(--border);
+}
+
+.rtabs .tabs-wrap {
+  align-self: stretch;
+  display: flex;
+  min-width: 0;
+}
+
+.rtabs .tabs {
+  align-items: stretch;
+  gap: 0;
+  height: auto;
+}
+
+.rtabs .tab {
+  top: 0;
+  height: auto;
+  min-width: 96px;
+  max-width: 210px;
+  padding: 0 6px 0 12px;
+  gap: 6px;
+  border: 0;
+  border-right: 1px solid var(--border);
+  border-radius: 0;
+  color: var(--text-dim);
+  background: transparent;
+}
+
+.rtabs .tab:first-child {
+  border-top-left-radius: calc(var(--card-radius) - 1px);
+}
+
+.rtabs .tab:hover {
+  background: color-mix(in srgb, var(--overlay) 3%, transparent);
+  color: var(--text);
+}
+
+.rtabs .tab.active {
+  background: var(--bg);
+  color: var(--text);
+  margin-bottom: -1px;
+}
+
+.rtabs .tab.active::before {
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 1px;
+  border-radius: 0;
+  background: var(--accent);
+}
+
+.rtabs .tab .tab-name {
+  font-weight: 400;
+}
+
+.rtabs .tab > .icon {
+  color: var(--text-faint);
+}
+
+.rtabs .tab.active > .icon {
+  color: var(--accent);
+}
+
+.rtabs .tab-new {
+  align-self: center;
+  width: 26px;
+  height: 24px;
+  margin: 0 4px;
+  border-radius: var(--radius);
+}
+
+.rtabs .tab-new span {
+  font-size: 12.5px;
+}
+
+.rtabs .tab-new:has(span) {
+  width: auto;
+  padding: 0 8px;
+  display: flex;
+  gap: 6px;
+}
+
+.main-card .toolbar {
+  height: 34px;
+  padding: 0 6px 0 8px;
+  gap: 8px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+
+.main-card .tb-left {
+  flex: 1 1 auto;
+  gap: 1px;
+}
+
+.main-card .tb-center,
+.main-card .tb-right {
+  flex: none;
+  gap: 1px;
+}
+
+.main-card .tb-right {
+  padding-left: 6px;
+  margin-left: 2px;
+  border-left: 1px solid var(--border);
+}
+
+.main-card .tb-pick {
+  flex-direction: row;
+  align-items: center;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: var(--radius);
+  max-width: 280px;
+}
+
+.main-card .tb-pick-value {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--text-dim);
+  gap: 5px;
+}
+
+.main-card .tb-pick:hover .tb-pick-value,
+.main-card .tb-pick.open .tb-pick-value {
+  color: var(--text);
+}
+
+.main-card .tb-pick-icon {
+  color: var(--text-faint);
+}
+
+.main-card .tb-chev {
+  color: var(--text-faint);
+}
+
+.main-card .tb-crumb {
+  color: var(--text-faint);
+  flex: none;
+}
+
+.main-card .tb-btn {
+  flex-direction: row;
+  min-width: 0;
+  height: 26px;
+  gap: 5px;
+  padding: 0 7px;
+  border-radius: var(--radius);
+}
+
+.main-card .tb-icon {
+  height: auto;
+}
+
+.main-card .tb-icon > svg,
+.main-card .tb-icon > .icon {
+  width: 15px;
+  height: 15px;
+}
+
+.main-card .tb-appicon {
+  width: 16px;
+  height: 16px;
+}
+
+.main-card .tb-label {
+  font-size: 12.5px;
+}
+
+.main-card .tb-badge {
+  top: -6px;
+  right: -8px;
+}
+
+.main-card .tb-split {
+  border-radius: var(--radius);
+}
+
+.main-card .tb-caret {
+  height: 26px;
+  width: 16px;
+  border-radius: var(--radius);
+}
+
+@container (max-width: 900px) {
+  .main-card .tb-center .tb-label,
+  .main-card .tb-right .tb-label {
+    display: none;
+  }
+}
+
+@container (max-width: 640px) {
+  .main-card .tb-left {
+    max-width: 45%;
+  }
+}
+
+/* ---------------------------------------------------------------- status bar */
+
+.statusbar {
+  flex: none;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 8px;
+  background: var(--bg-deep);
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.sbar-side {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.sb-it {
+  height: 20px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 6px;
+  border-radius: 4px;
+  color: inherit;
+  white-space: nowrap;
+}
+
+.sb-it span + span {
+  margin-left: -1px;
+}
+
+.sb-it:hover:not(.static) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.sb-it.static {
+  cursor: default;
+}
+
+.sb-it.warn {
+  color: var(--warn);
+}
+
+.sb-it.danger {
+  color: var(--danger);
+}
+
+.sb-it .icon.spin {
+  animation: spin 1s linear infinite;
+}
+
+/* ---------------------------------------------------------------- menus, popovers, dialogs, buttons */
+
+.popover {
+  border-radius: 8px;
+  box-shadow: 0 10px 32px color-mix(in srgb, var(--shadow) 45%, transparent), 0 1px 4px color-mix(in srgb, var(--shadow) 25%, transparent);
+}
+
+.menu-pop {
+  padding: 4px;
+}
+
+.mn-item {
+  height: 26px;
+  border-radius: 4px;
+}
+
+.mn-item.active,
+.mn-item:hover {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.mn-item.active .mn-hint,
+.mn-item:hover .mn-hint,
+.mn-item.active .icon,
+.mn-item:hover .icon {
+  color: inherit;
+  opacity: 0.85;
+}
+
+.mn-item.disabled.active,
+.mn-item.disabled:hover {
+  background: none;
+  color: inherit;
+}
+
+/* a drop's obvious action (docs/DRAG_AND_DROP.md 6.9): first, selected, and marked */
+.mn-item.primary {
+  font-weight: 600;
+}
+
+.mn-key {
+  margin-left: 6px;
+  padding: 0 5px;
+  font: 11px var(--font);
+  line-height: 16px;
+  border-radius: 4px;
+  color: var(--text-faint);
+  background: color-mix(in srgb, var(--overlay) 6%, transparent);
+}
+
+.mn-item.active .mn-key,
+.mn-item:hover .mn-key {
+  color: inherit;
+  background: color-mix(in srgb, var(--accent-text) 18%, transparent);
+}
+
+.btn {
+  height: 26px;
+  border-radius: var(--radius);
+  font-weight: 400;
+}
+
+.btn.primary {
+  font-weight: 500;
+}
+
+.modal {
+  border-radius: 10px;
+}
+
+.toast {
+  border-radius: 8px;
+}
+
+/* the repo tabs fill their strip */
+.rtabs .tabs-wrap {
+  align-items: stretch;
+  height: auto;
+}
+
+.rtabs .tabs {
+  align-self: stretch;
+}
+
+.rtabs .tab-new,
+.rtabs .tabs-arrow,
+.rtabs .tab-list {
+  margin-bottom: 0;
+  align-self: center;
+}
+
+/* headings in sentence case, like VS Code's modern look; small badges keep their capitals */
+.g-header,
+.lp-tab,
+.lp-header,
+.hm-side-label,
+.hm-colhead,
+.recent h3,
+.term-label,
+.pref-sub,
+.sb-head {
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.g-header {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-faint);
+}
+
+.hm-side-label,
+.hm-colhead,
+.lp-header {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+
+.lp-tab {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.pref-sub {
+  font-size: 12.5px;
+  font-weight: 600;
 }

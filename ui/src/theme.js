@@ -47,7 +47,45 @@ const LIGHT_SYNTAX = { keyword: '#a626a4', string: '#3f8a3a', number: '#a86400',
 
 // ---------------------------------------------------------------- built-in themes
 
+// Dark Modern and Light Modern follow VS Code's current look (colours sampled
+// from VS Code 1.150): the window, title bar and status bar share one colour
+// (deep), the main view is a card of the same colour, side cards are a step lighter.
+const VS_DARK_STATUS = { blue: '#4daafc', danger: '#f85149', warn: '#cca700', add: '#73c991', del: '#f14c4c', mod: '#e2c08d', ren: '#4daafc', violet: '#b180d7' };
+const VS_DARK_SYNTAX = { keyword: '#569cd6', string: '#ce9178', number: '#b5cea8', title: '#dcdcaa', class: '#4ec9b0', comment: '#6a9955', attr: '#9cdcfe', tag: '#569cd6', meta: '#c586c0' };
+const VS_LIGHT_STATUS = { blue: '#005fb8', danger: '#e51400', warn: '#bf8803', add: '#388a34', del: '#ad0707', mod: '#895503', ren: '#005fb8', violet: '#8250df' };
+const VS_LIGHT_SYNTAX = { keyword: '#0000ff', string: '#a31515', number: '#098658', title: '#795e26', class: '#267f99', comment: '#008000', attr: '#0451a5', tag: '#800000', meta: '#af00db' };
+
 export const THEMES = [
+  {
+    id: 'dark-modern',
+    name: 'Dark Modern',
+    mode: 'dark',
+    bg: '#121314',
+    surface: '#191a1b',
+    text: '#cccccc',
+    accent: '#0078d4',
+    status: VS_DARK_STATUS,
+    syntax: VS_DARK_SYNTAX,
+    over: {
+      deep: '#121314', surface2: '#202122', hover: '#232425', active: '#2c2d2e', border: '#2a2b2c', borderStrong: '#3c3d3e',
+      dim: '#9d9d9d', faint: '#6e7071', pop: '#1f2021', popBorder: '#3a3b3c', input: '#121314', chip: '#2c2d2e',
+    },
+  },
+  {
+    id: 'light-modern',
+    name: 'Light Modern',
+    mode: 'light',
+    bg: '#ffffff',
+    surface: '#f8f8f8',
+    text: '#3b3b3b',
+    accent: '#005fb8',
+    status: VS_LIGHT_STATUS,
+    syntax: VS_LIGHT_SYNTAX,
+    over: {
+      deep: '#f3f3f3', surface2: '#ececec', hover: '#efefef', active: '#e4e6f1', border: '#e0e0e0', borderStrong: '#cecece',
+      dim: '#616161', faint: '#8b8b8b', pop: '#ffffff', popBorder: '#d4d4d4', input: '#ffffff', chip: '#e8e8e8',
+    },
+  },
   {
     id: 'burl-dark',
     name: 'Burl Dark',
@@ -82,7 +120,7 @@ export const THEMES = [
   { id: 'sky', name: 'Sky', mode: 'light', bg: '#eef3fa', surface: '#ffffff', text: '#18222f', accent: '#2f6fec' },
 ];
 
-export const ACCENTS = ['#35c4a6', '#3aa8f0', '#5b9cff', '#7d8ef7', '#a77bf3', '#c792ea', '#ec6a9e', '#ff3d8b', '#ef6767', '#f39a4c', '#e8c547', '#5cc97f'];
+export const ACCENTS = ['#0078d4', '#35c4a6', '#3aa8f0', '#5b9cff', '#7d8ef7', '#a77bf3', '#c792ea', '#ec6a9e', '#ff3d8b', '#ef6767', '#f39a4c', '#e8c547', '#5cc97f'];
 
 export function findTheme(id, settings) {
   if (id === 'custom' && settings && settings.customTheme) return { id: 'custom', name: 'Custom', ...settings.customTheme };
@@ -111,8 +149,8 @@ export function derive(seed, accentOverride) {
     '--bg-elev2': o.surface2 || mix(surface, toward, dark ? 0.045 : 0.035),
     '--bg-hover': o.hover || mix(surface, toward, dark ? 0.06 : 0.045),
     '--bg-active': o.active || mix(mix(surface, toward, dark ? 0.09 : 0.06), accent, 0.08),
-    '--bg-chip': mix(surface, toward, dark ? 0.1 : 0.07),
-    '--bg-input': dark ? mix(bg, '#000000', 0.12) : '#ffffff',
+    '--bg-chip': o.chip || mix(surface, toward, dark ? 0.1 : 0.07),
+    '--bg-input': o.input || (dark ? mix(bg, '#000000', 0.12) : '#ffffff'),
     '--bg-pop': o.pop || (dark ? mix(surface, '#ffffff', 0.07) : '#ffffff'),
     '--border-pop': o.popBorder || (dark ? mix(surface, '#ffffff', 0.16) : mix(surface, '#000000', 0.14)),
     '--border': o.border || mix(bg, toward, dark ? 0.075 : 0.1),
@@ -216,8 +254,20 @@ export function applyTheme(seed, accentOverride) {
 }
 
 /** Which theme to use given settings and the macOS appearance. */
+/**
+ * The VS Code-style redesign (2026-12): settings still on the old default
+ * themes move to Dark Modern / Light Modern once. Returns a settings patch or null.
+ */
+export function lookMigration(s) {
+  if (!s || s.look >= 2) return null;
+  const map = { 'burl-dark': 'dark-modern', 'burl-light': 'light-modern' };
+  const patch = { look: 2 };
+  for (const k of ['theme', 'themeDark', 'themeLight']) if (!s[k] || map[s[k]]) patch[k] = map[s[k]] || (k === 'themeLight' ? 'light-modern' : 'dark-modern');
+  return patch;
+}
+
 export function resolveTheme(settings, systemDark) {
   const follow = !!settings.themeFollowSystem;
-  const id = follow ? (systemDark ? settings.themeDark || 'burl-dark' : settings.themeLight || 'burl-light') : settings.theme || 'burl-dark';
+  const id = follow ? (systemDark ? settings.themeDark || 'dark-modern' : settings.themeLight || 'light-modern') : settings.theme || 'dark-modern';
   return findTheme(id, settings);
 }
