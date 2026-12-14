@@ -20,7 +20,7 @@ The same cause breaks three other HTML5 drags, which are **not part of this work
 
 ## 2. Rules
 
-1. **A drop never changes anything by itself.** It opens a menu at the pointer. Escape or a click elsewhere closes it and nothing happens.
+1. **A drop opens a menu at the pointer, with the obvious action first and already selected** (Merge, on a branch; section 6.9), so one click or Return runs it. Escape or a click elsewhere closes it and nothing happens. **Holding ⌥ (Alt on Windows and Linux) while dropping runs that action at once**, without the menu; it is never one that loses commits, and it can be undone like any other.
 2. **It reads as "S onto T"**: S is what was dragged, T is what it was dropped on. The menu offers what flows in that direction first.
 3. **Only what can work is offered.** An item that makes no sense for this pair is left out; one that is blocked right now is shown disabled with the reason beside it.
 4. **Everything that can be undone records an undo entry** (`run(..., { undo })`). The two that can't (pushing, opening a web page) say so here.
@@ -92,7 +92,7 @@ For a commit target, T reads "this commit (`abc1234`)".
 
 | Target | Hint |
 |---|---|
-| Local branch | "Merge or rebase with **T**…" |
+| Local branch | "Merge into **T** · hold ⌥ to merge at once" (Alt on Windows and Linux) |
 | Remote branch, S local | "Push to **T**…" |
 | Remote branch, tag (other sources) | "Compare with **T**…" |
 | Tag, S local | "Rebase onto **T**…" |
@@ -108,8 +108,7 @@ For a commit target, T reads "this commit (`abc1234`)".
 
 | Id | Label | Shown when | Notes |
 |---|---|---|---|
-| `ff-target` | Fast-forward T to S | `a > 0`, `b = 0` | hint "`a` commits" |
-| `merge` | Merge S into T | not (`a > 0`, `b = 0`) | disabled when `a = 0`: "T already has everything from S" |
+| `merge` | Merge S into T | always, first, **primary** | when `a > 0`, `b = 0` it is a fast-forward (as `git merge` does by default), done without switching, hint "fast-forward, `a` commits"; disabled when `a = 0`: "T already has everything from S" |
 | `merge-options` ▸ | Merge options | `a > 0` | `merge-noff` "Always make a merge commit", `merge-squash` "Squash: stage all of S's changes on T as one commit to make" |
 | `rebase-target` | Rebase T onto S | `a > 0`, `b > 0` | hint "replays `b` commits" |
 | — | | | |
@@ -280,3 +279,19 @@ All are argument lists to the `git` binary, as everywhere else.
 - **Toolbar buttons as targets** (drop on Push or Pull): they act on the current branch, and a second meaning would surprise.
 - **Modifier keys that skip the menu** (hold a key to merge at once): a drop that changes history without a menu breaks rule 1.
 - **Pushing one remote's branch to another remote**: rare, and easy to do by checking it out.
+
+
+## 6.9 The primary action (added 2026-12-13)
+
+The owner found that dropping a branch on a branch that was only behind showed "Fast-forward" and "Merge options", and Merge itself took two more clicks. Now `dropMenu` also returns `primary`, the id of the obvious action, marked `primary: true` in the items: the menu opens with it selected (accent row and a ↩ key), and an ⌥-drop (Alt on Windows and Linux) runs it straight away.
+
+| Target | Primary (when enabled and not dangerous) |
+|---|---|
+| Local branch | `merge` (a fast-forward when T is only behind: `fastForward: true`) |
+| Remote branch, S local | `push` |
+| Remote | `publish`, `push-tag` |
+| Folder | `move-folder` |
+| Local, Tags or Worktrees header | `checkout-remote`, `branch-new`, `tag-new`, `worktree` |
+| Tag, commit | none: what a drop there means isn't obvious |
+
+`ff-target` stays as an id `runDrop` knows, but the menu no longer offers it on its own: Merge covers it.

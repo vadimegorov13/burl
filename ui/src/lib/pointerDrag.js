@@ -13,7 +13,7 @@
 //     target: (el, data, point) => ({ data, hint }) | null,
 //       // asked for the element under the pointer, then each of its ancestors;
 //       // the first answer wins (a pill inside a row before the row)
-//     drop: (data, targetData, point, targetEl) => {},
+//     drop: (data, targetData, point, targetEl, keys) => {},   // keys: { alt, shift, mod } held at the drop
 //   });
 
 const IGNORE = 'button, a, input, textarea, select, [contenteditable]:not([contenteditable="false"]), [data-no-drag]';
@@ -113,7 +113,7 @@ export function installPointerDrag(root, options) {
     const data = drag.src.data;
     teardown();
     swallowNextClick();
-    if (hit) o.drop(data, hit.data, point, hit.el);
+    if (hit) o.drop(data, hit.data, point, hit.el, { alt: e.altKey, shift: e.shiftKey, mod: e.metaKey || e.ctrlKey });
     else o.cancel();
   }
 

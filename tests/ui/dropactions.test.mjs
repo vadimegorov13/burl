@@ -115,7 +115,7 @@ let n = 0;
  * Drops key S on key T, picks `pick` from the menu, answers dialogs with `answer`.
  * rel: what git.relation answers, by "a...b" (default 0/0). after(ctx): what the git work did, for the refresh.
  */
-async function drop(S, T, { pick, rel = {}, answer = () => true, after = null, git = {} } = {}) {
+async function drop(S, T, { pick, rel = {}, answer = () => true, after = null, git = {}, now = false } = {}) {
   const ctx = {
     root: `/repo${++n}`,
     snap: makeSnap(),
@@ -143,7 +143,7 @@ async function drop(S, T, { pick, rel = {}, answer = () => true, after = null, g
   asked.answer = answer;
   answers = { relation: (root, a, b) => rel[`${a}...${b}`] || { ahead: 0, behind: 0 }, merge: { conflicts: false }, rebase: { conflicts: false }, ...git };
   const actions = A.createActions(() => ctx);
-  const result = await actions.dropRef({ key: S }, { key: T }, { x: 40, y: 50 });
+  const result = await actions.dropRef({ key: S }, { key: T }, { x: 40, y: 50 }, { now });
   const ops = calls.filter((c) => c[0] !== 'relation').map(([op, , ...args]) => [op, ...args]);
   const journal = A.journalFor(ctx.root);
   // Undoing: what the last entry runs.
@@ -160,21 +160,38 @@ const moved = (hash, branch) => (ctx) => Object.assign(ctx.snap, { head: hash, b
 
 // ------------------------------------------------------------ fast-forward
 
-test('ff-target, the branch checked out: a fast-forward-only merge, undone by moving back', async () => {
-  const d = await drop('local:topic', 'local:main', { pick: 'ff-target', rel: R('refs/heads/topic', 'refs/heads/main', 3, 0), after: moved(H.topic, 'main') });
+test('merge onto a branch that is only behind, checked out: a fast-forward-only merge, undone by moving back', async () => {
+  const d = await drop('local:topic', 'local:main', { pick: 'merge', rel: R('refs/heads/topic', 'refs/heads/main', 3, 0), after: moved(H.topic, 'main') });
   assert.deepEqual(d.relations.map((c) => c.slice(2)), [['refs/heads/topic', 'refs/heads/main']], 'one git call before the menu');
   assert.equal(d.menu[0].label, 'topic → main');
   assert.equal(d.menu[1].label, 'main is 3 commits behind topic.');
+  const first = d.menu.find((it) => it.id);
+  assert.equal(first.id, 'merge', 'Merge is the first thing offered');
+  assert.equal(first.primary, true, 'and it is pre-selected, so Return merges');
+  assert.equal(first.label, 'Merge topic into main');
   assert.deepEqual(d.ops, [['merge', 'refs/heads/topic', { ffOnly: true }]]);
-  assert.ok(d.toasts.includes('Fast-forwarded main'));
-  assert.equal(d.journal.at(-1).label, 'fast-forward of main');
+  assert.ok(d.toasts.includes('Merged topic into main (fast-forward)'));
+  assert.equal(d.journal.at(-1).label, 'merge of topic into main');
   assert.equal(d.journal.at(-1).anyHead, false);
   assert.deepEqual(await d.undo(), [['reset', H.main, 'keep']]);
 });
 
+test('holding ⌥ at the drop merges at once, without the menu', async () => {
+  let d = await drop('local:topic', 'local:main', { now: true, rel: R('refs/heads/topic', 'refs/heads/main', 2, 3), after: moved(H.c1, 'main') });
+  assert.equal(d.menu, undefined, 'no menu');
+  assert.deepEqual(d.ops, [['merge', 'refs/heads/topic', {}]]);
+  assert.ok(d.toasts.includes('Merged topic into main'));
+  assert.deepEqual(await d.undo(), [['reset', H.main, 'keep']]);
+  // nothing to merge: the menu opens as usual and nothing runs by itself
+  d = await drop('local:topic', 'local:main', { now: true, rel: R('refs/heads/topic', 'refs/heads/main', 0, 3) });
+  assert.ok(d.menu, 'the menu opens');
+  assert.deepEqual(d.ops, []);
+});
+
 test('ff-target and ff-source, the branch not checked out: moved without touching the files', async () => {
-  let d = await drop('local:main', 'local:topic', { pick: 'ff-target', rel: R('refs/heads/main', 'refs/heads/topic', 3, 0) });
+  let d = await drop('local:main', 'local:topic', { pick: 'merge', rel: R('refs/heads/main', 'refs/heads/topic', 3, 0) });
   assert.deepEqual(d.ops, [['fastForward', 'topic', 'refs/heads/main']]);
+  assert.ok(d.toasts.includes('Merged main into topic (fast-forward)'));
   assert.equal(d.journal.at(-1).anyHead, true);
   assert.deepEqual(await d.undo(), [['moveBranch', 'topic', H.topic]]);
   d = await drop('local:topic', 'tag:v1', { pick: 'ff-source', rel: R('refs/heads/topic', 'refs/tags/v1', 0, 2) });

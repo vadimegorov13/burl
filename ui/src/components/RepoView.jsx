@@ -441,9 +441,9 @@ export function useRefDrag(rootEl, enabled, getSnap, actions, root) {
         const field = textField(t);
         return field ? { data: { kind: 'text', field }, hint: dropHint(S, TEXT) } : null;
       },
-      drop: (S, T, point) => {
+      drop: (S, T, point, _el, keys = {}) => {
         if (T.kind !== 'text') {
-          Promise.resolve(actions.dropRef(S, T, point)).catch((e) => ui.error('That didn’t work', e));
+          Promise.resolve(actions.dropRef(S, T, point, { now: !!keys.alt })).catch((e) => ui.error('That didn’t work', e));
           return;
         }
         const fresh = sourceFromKey(S.key, getSnap());

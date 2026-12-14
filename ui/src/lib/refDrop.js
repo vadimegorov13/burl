@@ -162,10 +162,10 @@ export function canDrop(S, T, snap) {
  * The line under the drag image (section 6.1), as parts: the odd ones are
  * names, shown in bold. `dropHint(S, T).join('')` is the plain text.
  */
-export function dropHint(S, T) {
+export function dropHint(S, T, opt = {}) {
   switch (T.kind) {
     case 'local':
-      return ['Merge or rebase with ', T.name, '…'];
+      return ['Merge into ', T.name, ` · hold ${opt.alt || '⌥'} to merge at once`];
     case 'remote':
       return S.kind === 'local' ? ['Push to ', T.name, '…'] : ['Compare with ', T.name, '…'];
     case 'tag':
@@ -324,12 +324,13 @@ export function dropMenu(S, T0, info) {
   const compare = () => (a + b > 0 ? [plain('compare', `Compare ${S.name} with ${T.name}`, { icon: 'split' })] : []);
 
   if (T.kind === 'local') {
-    // 6.2
+    // 6.2. Merge always comes first. When T is only behind, merging is a
+    // fast-forward (as `git merge` does by default), done without switching.
     const g1 = [];
     const g2 = [];
     const g3 = [];
     const g4 = compare();
-    if (a > 0 && b === 0) g1.push(move('ff-target', `Fast-forward ${T.name} to ${S.name}`, T.name, { count: commits(a), icon: 'arrowUp' }));
+    if (a > 0 && b === 0) g1.push(move('merge', `Merge ${S.name} into ${T.name}`, T.name, { count: `fast-forward, ${commits(a)}`, icon: 'merge' }));
     else g1.push(move('merge', `Merge ${S.name} into ${T.name}`, T.name, { switches: true, icon: 'merge', reason: a === 0 ? `${T.name} already has everything from ${S.name}` : null }));
     if (a > 0) {
       g1.push(
@@ -433,7 +434,26 @@ export function dropMenu(S, T0, info) {
   } else if (T.kind === 'section' && T.section === 'worktrees') {
     items = [move('worktree', `Check out ${S.name} in a new worktree…`, null, { icon: 'tree' })];
   }
-  return { title, note, items, target: T };
+  const primary = primaryOf(T, S, items);
+  if (primary) items = items.map((it) => (it.id === primary ? { ...it, primary: true } : it));
+  return { title, note, items, target: T, primary, fastForward: T.kind === 'local' && a > 0 && b === 0 };
+}
+
+// The one thing a drop on T most likely means: it's pre-selected in the menu
+// (a click or Return runs it), and holding ⌥ (Alt) while dropping runs it at once.
+// Never anything that loses commits.
+const PRIMARY = {
+  local: ['merge'],
+  remote: ['push'],
+  'remote-host': ['publish', 'push-tag'],
+  folder: ['move-folder'],
+  section: ['checkout-remote', 'branch-new', 'tag-new', 'worktree'],
+};
+function primaryOf(T, S, items) {
+  const ids = PRIMARY[T.kind];
+  if (!ids || (T.kind === 'remote' && S.kind !== 'local')) return null;
+  const it = items.find((x) => x.id && ids.includes(x.id));
+  return it && it.enabled !== false && !it.danger ? it.id : null;
 }
 
 /** Every enabled and disabled item id in a menu, submenus included, in order. */

@@ -223,7 +223,8 @@ export function SearchList({ groups, placeholder = 'Search', onPick, footer, emp
 //         | { header: true, label, plain? } (plain keeps the label's case: names) | { note: true, label } (a dim line that wraps)]
 
 export function MenuList({ items, onPick, keyboard = true }) {
-  const [active, setActive] = useState(-1);
+  // An item marked primary (a drop's obvious action) starts selected, so Return runs it.
+  const [active, setActive] = useState(() => items.findIndex((it) => it && it.primary && it.enabled !== false));
   const [sub, setSub] = useState(null);
   const rowRefs = useRef([]);
   const enabled = (it) => it && it.type !== 'separator' && !it.header && !it.note && it.enabled !== false && !it.disabled;
@@ -286,7 +287,7 @@ export function MenuList({ items, onPick, keyboard = true }) {
             key={it.id || `${it.label}${i}`}
             ref={(el) => (rowRefs.current[i] = el)}
             role="menuitem"
-            className={`mn-item${i === active ? ' active' : ''}${ok ? '' : ' disabled'}${it.danger ? ' danger' : ''}`}
+            className={`mn-item${i === active ? ' active' : ''}${ok ? '' : ' disabled'}${it.danger ? ' danger' : ''}${it.primary && ok ? ' primary' : ''}`}
             onMouseEnter={() => {
               setActive(i);
               if (it.submenu && ok) openSub(i);
@@ -312,6 +313,7 @@ export function MenuList({ items, onPick, keyboard = true }) {
             </span>
             <span className="mn-label">{it.label}</span>
             {it.hint && <span className="mn-hint">{it.hint}</span>}
+            {it.primary && ok && <kbd className="mn-key" title="Press Return">↩</kbd>}
             {it.submenu && <Icon name="chevronRight" size={12} className="mn-arrow" />}
             {sub && sub.i === i && (
               <Popover inline anchor={sub.anchor} onClose={() => setSub(null)} className="menu-pop sub" minWidth={200}>

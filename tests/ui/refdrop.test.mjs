@@ -161,7 +161,7 @@ test('canDrop: every refusal of 6.8', () => {
 
 test('drag hints (6.1)', () => {
   const hint = (s, t) => dropHint(S(s), t.kind ? t : T(t)).join('');
-  assert.equal(hint('local:feature/login', 'local:main'), 'Merge or rebase with main…');
+  assert.equal(hint('local:feature/login', 'local:main'), 'Merge into main · hold ⌥ to merge at once');
   assert.equal(hint('local:feature/login', 'remote:origin/main'), 'Push to origin/main…');
   assert.equal(hint('tag:v1.0', 'remote:origin/main'), 'Compare with origin/main…');
   assert.equal(hint('remote:team/a/feature/x', 'remote:origin/main'), 'Compare with origin/main…');
@@ -175,7 +175,8 @@ test('drag hints (6.1)', () => {
   assert.equal(hint('local:top', 'section:worktrees'), 'New worktree…');
   assert.equal(hint('local:top', { kind: 'text' }), 'Type the name');
   // names are the odd parts (bold)
-  assert.deepEqual(dropHint(S('local:feature/login'), T('local:main')), ['Merge or rebase with ', 'main', '…']);
+  assert.deepEqual(dropHint(S('local:feature/login'), T('local:main')), ['Merge into ', 'main', ' · hold ⌥ to merge at once']);
+  assert.deepEqual(dropHint(S('local:feature/login'), T('local:main'), { alt: 'Alt' }), ['Merge into ', 'main', ' · hold Alt to merge at once']);
 });
 
 test('which drops count commits first, and against what', () => {
@@ -202,7 +203,7 @@ test('6.2 a local branch onto the current branch: header, note and items in all 
   assert.equal(m(2, 3).note, 'feature/login has 2 commits that main doesn’t; main has 3 that feature/login doesn’t.');
   assert.equal(m(0, 0).note, 'feature/login and main are at the same commit.');
   assert.equal(m(1, 0).note, 'main is 1 commit behind feature/login.');
-  assert.deepEqual(show(m(...CASES.ahead)), ['ff-target (3 commits)', 'merge-options', '|', 'compare', 'pr']);
+  assert.deepEqual(show(m(...CASES.ahead)), ['merge (fast-forward, 3 commits)', 'merge-options', '|', 'compare', 'pr']);
   assert.deepEqual(show(m(...CASES.behind)), ['merge ✗ main already has everything from feature/login', '|', 'ff-source (2 commits)', '|', 'reset-target (main loses 2 commits)', '|', 'compare', 'pr']);
   assert.deepEqual(show(m(...CASES.diverged)), [
     'merge',
@@ -234,8 +235,28 @@ test('6.2 a local branch onto the current branch: header, note and items in all 
   assert.equal(byId.compare.label, 'Compare feature/login with main');
   assert.equal(byId.pr.label, 'Open pull request on GitHub: feature/login into main');
   assert.equal(byId.pr.url, 'https://github.com/me/app/compare/main...feature/login?expand=1');
-  assert.equal(m(...CASES.ahead).items[0].label, 'Fast-forward main to feature/login');
+  assert.equal(m(...CASES.ahead).items[0].label, 'Merge feature/login into main');
   assert.equal(m(...CASES.behind).items[2].label, 'Fast-forward feature/login to main');
+});
+
+test('Merge is the primary item of a drop on a local branch whenever it can run', () => {
+  const m = (a, b) => menu('local:feature/login', 'local:main', a, b);
+  // ahead: merging is a fast-forward; diverged: a real merge; both offered first and pre-selected
+  for (const [a, b, ff] of [[3, 0, true], [2, 3, false]]) {
+    const r = m(a, b);
+    assert.equal(r.primary, 'merge');
+    assert.equal(r.fastForward, ff);
+    assert.equal(r.items[0].id, 'merge');
+    assert.equal(r.items[0].primary, true);
+    assert.equal(r.items.filter((it) => it.primary).length, 1);
+  }
+  // nothing to merge: no primary, so an ⌥-drop just shows the menu
+  assert.equal(m(0, 2).primary, null);
+  assert.equal(m(0, 2).items.some((it) => it.primary), false);
+  // pushing and publishing are the obvious drops on a remote; losing commits never is
+  assert.equal(menu('local:feature/login', 'remote:origin/feature/login', 2, 0).primary, 'push');
+  assert.equal(menu('local:feature/login', 'remote:origin/feature/login', 2, 1).primary, null);
+  assert.equal(menu('local:feature/login', `commit:${C.old}`, 2, 0).primary, null);
 });
 
 test('6.2 the current branch onto another local branch: what switches, and the edit limit', () => {
@@ -253,7 +274,7 @@ test('6.2 the current branch onto another local branch: what switches, and the e
     'compare',
     'pr',
   ]);
-  assert.deepEqual(show(m(...CASES.ahead)), ['ff-target (3 commits)', 'merge-options (switches to feature/login)', '|', 'compare', 'pr']);
+  assert.deepEqual(show(m(...CASES.ahead)), ['merge (fast-forward, 3 commits)', 'merge-options (switches to feature/login)', '|', 'compare', 'pr']);
   assert.deepEqual(show(m(...CASES.behind)), ['merge ✗ feature/login already has everything from main', '|', 'ff-source (2 commits)', '|', 'reset-target (feature/login loses 2 commits)', '|', 'compare', 'pr']);
   assert.ok(menuIds(m(150, 3)).includes('irebase-source'));
   assert.ok(!menuIds(m(151, 3)).includes('irebase-source'), 'more than 150 commits: no editing');
@@ -263,7 +284,7 @@ test('6.2 the current branch onto another local branch: what switches, and the e
 
 test('6.2 a remote branch onto a local branch', () => {
   const m = (a, b) => menu('remote:origin/feature/login', 'local:feature/login', a, b);
-  assert.deepEqual(show(m(...CASES.ahead)), ['ff-target (3 commits)', 'merge-options (switches to feature/login)', '|', 'track', '|', 'compare', 'pr']);
+  assert.deepEqual(show(m(...CASES.ahead)), ['merge (fast-forward, 3 commits)', 'merge-options (switches to feature/login)', '|', 'track', '|', 'compare', 'pr']);
   assert.deepEqual(show(m(...CASES.behind)), [
     'merge ✗ feature/login already has everything from origin/feature/login',
     '|',
@@ -298,7 +319,7 @@ test('6.2 a remote branch onto a local branch', () => {
 
 test('6.2 a tag onto a local branch', () => {
   const m = (a, b) => menu('tag:v1.0', 'local:main', a, b);
-  assert.deepEqual(show(m(...CASES.ahead)), ['ff-target (3 commits)', 'merge-options', '|', 'compare']);
+  assert.deepEqual(show(m(...CASES.ahead)), ['merge (fast-forward, 3 commits)', 'merge-options', '|', 'compare']);
   assert.deepEqual(show(m(...CASES.behind)), ['merge ✗ main already has everything from v1.0', '|', 'reset-target (main loses 2 commits)', '|', 'compare']);
   assert.deepEqual(show(m(...CASES.diverged)), ['merge', 'merge-options', 'rebase-target (replays 3 commits)', '|', 'reset-target (main loses 3 commits)', '|', 'compare']);
   assert.deepEqual(show(m(...CASES.equal)), ['merge ✗ main already has everything from v1.0']);
@@ -494,7 +515,7 @@ test('an operation in progress blocks every item that moves a branch or switches
   ]);
   // the item's own reason comes first
   assert.deepEqual(show(menu('local:feature/login', 'local:main', 0, 2, merging)).slice(0, 3), ['merge ✗ main already has everything from feature/login', '|', `ff-source ✗ ${F}`]);
-  assert.deepEqual(show(menu('local:feature/login', 'local:main', 3, 0, merging)).slice(0, 2), [`ff-target ✗ ${F}`, `merge-options ✗ ${F}`]);
+  assert.deepEqual(show(menu('local:feature/login', 'local:main', 3, 0, merging)).slice(0, 2), [`merge ✗ ${F}`, `merge-options ✗ ${F}`]);
   // pushes, track, compare and pull requests stay
   assert.deepEqual(show(menu('local:feature/login', 'remote:origin/feature/login', 2, 3, merging)), [
     'push ✗ origin/feature/login has 3 commits feature/login doesn’t. Update feature/login first, or force push',
@@ -551,7 +572,7 @@ test('a branch checked out in another folder can’t be moved or switched to', (
     'compare',
     'pr',
   ]);
-  assert.deepEqual(show(menu('local:feature/login', 'local:wt', 3, 0)).slice(0, 1), [`ff-target ✗ ${W}`]);
+  assert.deepEqual(show(menu('local:feature/login', 'local:wt', 3, 0)).slice(0, 1), [`merge ✗ ${W}`]);
   assert.deepEqual(show(menu('local:wt', 'remote:origin/wt', 2, 3)), [
     'push ✗ origin/wt has 3 commits wt doesn’t. Update wt first, or force push',
     'push-force',

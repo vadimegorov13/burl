@@ -579,7 +579,7 @@ export function createActions(getCtx) {
    * A branch, remote branch or tag (S) was dropped on T at `point`: look both up
    * again, count the commits between them, offer the menu of section 6 and run the pick.
    */
-  async function dropRef(src, tgt, point) {
+  async function dropRef(src, tgt, point, { now = false } = {}) {
     const s = ctx().snap;
     if (!s) return null;
     const S = sourceFromKey(src && src.key, s);
@@ -599,20 +599,22 @@ export function createActions(getCtx) {
     }
     const m = dropMenu(S, T, menuInfo(ctx().snap, rel, hostsByRemote()));
     if (!m.items.length) return ui.toast(m.note || 'Nothing to do there.');
-    const id = await popupMenu([{ header: true, plain: true, label: m.title }, ...(m.note ? [{ note: true, label: m.note }] : []), { type: 'separator' }, ...m.items], point);
+    // ⌥ (Alt) held at the drop: do the obvious thing (merge, push, publish…) without the menu.
+    const id = now && m.primary ? m.primary : await popupMenu([{ header: true, plain: true, label: m.title }, ...(m.note ? [{ note: true, label: m.note }] : []), { type: 'separator' }, ...m.items], point);
     if (!id) return null;
     const item = m.items.flatMap((it) => [it, ...(it.submenu || [])]).find((it) => it.id === id) || {};
-    return runDrop(id, item, S, m.target, rel);
+    return runDrop(id, item, S, m.target, rel, m);
   }
 
   const isCurrent = (name) => (ctx().snap?.branch || null) === name;
   const revOf = (d) => d.full || d.hash; // what git gets: full ref names stay unambiguous
 
-  function runDrop(id, item, S, T, rel) {
+  function runDrop(id, item, S, T, rel, m = {}) {
     switch (id) {
       case 'ff-target': return fastForwardDrop(T, S);
       case 'ff-source': return fastForwardDrop(S, T);
-      case 'merge': return mergeDrop(T, S, {});
+      // T only behind S: merging is a fast-forward, done without switching branches
+      case 'merge': return m.fastForward ? fastForwardDrop(T, S, { merge: true }) : mergeDrop(T, S, {});
       case 'merge-noff': return mergeDrop(T, S, { noFf: true });
       case 'merge-squash': return mergeDrop(T, S, { squash: true });
       case 'merge-into-source': return mergeDrop(S, T, {});
@@ -641,15 +643,17 @@ export function createActions(getCtx) {
   }
 
   // X moves forward to O. Checked out: a fast-forward-only merge. Otherwise the branch is moved and the files stay.
-  function fastForwardDrop(X, O) {
-    const label = `fast-forward of ${X.name}`;
+  function fastForwardDrop(X, O, { merge = false } = {}) {
+    const label = merge ? `merge of ${O.name} into ${X.name}` : `fast-forward of ${X.name}`;
+    const success = merge ? `Merged ${O.name} into ${X.name} (fast-forward)` : `Fast-forwarded ${X.name}`;
+    const title = merge ? `Merge ${O.name}` : `Fast-forward ${X.name}`;
     if (isCurrent(X.name)) {
       const before = headNow();
-      return withStashOffer(`Fast-forward ${X.name}`, () => git.merge(root(), revOf(O), { ffOnly: true }), { success: `Fast-forwarded ${X.name}`, undo: backTo(label, before) });
+      return withStashOffer(title, () => git.merge(root(), revOf(O), { ffOnly: true }), { success, undo: backTo(label, before) });
     }
     const before = X.hash;
-    return run(`Fast-forward ${X.name}`, () => git.fastForward(root(), X.name, revOf(O)), {
-      success: `Fast-forwarded ${X.name}`,
+    return run(title, () => git.fastForward(root(), X.name, revOf(O)), {
+      success,
       undo: { label, fn: () => git.moveBranch(root(), X.name, before), anyHead: true },
     });
   }
