@@ -9,7 +9,6 @@ pub mod git;
 mod github;
 #[cfg(feature = "harness")]
 mod harness;
-pub mod licence;
 mod menu;
 mod platform;
 mod pty;
@@ -40,7 +39,6 @@ pub struct AppState {
     prompts: Mutex<HashMap<u64, Sender<Option<String>>>>,
     prompt_seq: AtomicU64,
     scans: Mutex<HashMap<String, Arc<AtomicBool>>>,
-    pub licence: licence::Licensing,
     theme_source: Mutex<String>,
 }
 
@@ -517,18 +515,7 @@ fn app_op(app: &AppHandle, st: &AppState, op: &str, a: Args) -> Res {
             }
             Ok(Value::Null)
         }
-        "licence" => Ok(st.licence.status()),
-        "activateLicence" => {
-            let v = st.licence.activate(&a.s(0)?).map_err(err)?;
-            emit(app, "licence:changed", v.clone());
-            Ok(v)
-        }
-        "deactivateLicence" => {
-            let v = st.licence.deactivate();
-            emit(app, "licence:changed", v.clone());
-            Ok(v)
-        }
-        "checkForUpdates" => updates::check(app, a.b(0)).map_err(err),
+        "checkForUpdates" => updates::check(app).map_err(err),
         "installUpdate" => updates::install(app).map_err(err),
         _ => Err(err(format!("Unknown app operation: {op}"))),
     }
@@ -599,25 +586,6 @@ fn ask_user(app: &AppHandle, prompt: String) -> Option<String> {
     let r = rx.recv_timeout(Duration::from_secs(600)).ok().flatten();
     st.prompts.lock().unwrap().remove(&id);
     r
-}
-
-// ---------------------------------------------------------------- activation links
-
-fn handle_url(app: &AppHandle, url: &str) {
-    let Some(key) = licence::key_from_url(url) else { return };
-    let st = app.state::<AppState>();
-    if let Some(w) = main_window(app) {
-        let _ = w.unminimize();
-        let _ = w.show();
-        let _ = w.set_focus();
-    }
-    match st.licence.activate(&key) {
-        Ok(v) => {
-            emit(app, "licence:changed", v);
-            emit(app, "menu", json!("prefs-licence"));
-        }
-        Err(message) => emit(app, "licence:link-error", json!({ "message": message })),
-    }
 }
 
 // ---------------------------------------------------------------- window
@@ -727,7 +695,6 @@ pub fn run() {
         }));
     }
     let builder = builder
-        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_updater::Builder::new().build());
@@ -769,7 +736,6 @@ pub fn run() {
                 prompts: Mutex::new(HashMap::new()),
                 prompt_seq: AtomicU64::new(0),
                 scans: Mutex::new(HashMap::new()),
-                licence: licence::Licensing::open(&data_dir),
                 theme_source: Mutex::new("dark".into()),
             });
             let h5 = handle.clone();
@@ -802,24 +768,6 @@ pub fn run() {
                 emit(app, "menu", json!(id));
             });
             create_window(&handle)?;
-            {
-                use tauri_plugin_deep_link::DeepLinkExt;
-                let h6 = handle.clone();
-                app.deep_link().on_open_url(move |event| {
-                    for url in event.urls() {
-                        handle_url(&h6, url.as_str());
-                    }
-                });
-                if let Ok(Some(urls)) = app.deep_link().get_current() {
-                    let h7 = handle.clone();
-                    std::thread::spawn(move || {
-                        std::thread::sleep(Duration::from_millis(1500));
-                        for u in urls {
-                            handle_url(&h7, u.as_str());
-                        }
-                    });
-                }
-            }
             #[cfg(feature = "harness")]
             harness::start(handle.clone());
             Ok(())

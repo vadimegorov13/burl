@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import { app, git } from '../api.js';
 import { ui } from '../ui.js';
 import { current } from '../current.js';
-import { LicencePage } from './LicencePage.jsx';
 import { Icon, Spinner } from './common.jsx';
 import { Select, Toggle } from './Dropdown.jsx';
 import { COLUMN_DEFS, DEFAULT_COLUMNS, resolveColumns } from '../lib/columns.js';
@@ -15,7 +14,6 @@ const SECTIONS = [
   { id: 'git', label: 'Git', icon: 'branch' },
   { id: 'graph', label: 'Commit graph', icon: 'commit' },
   { id: 'shortcuts', label: 'Shortcuts', icon: 'keyboard' },
-  { id: 'licence', label: 'Licence', icon: 'key' },
 ];
 
 const SHORTCUTS = [
@@ -153,12 +151,12 @@ function GitSettings() {
 // ---------------------------------------------------------------- updates
 
 function Updates({ settings, update }) {
-  const u = settings.updates || { auto: true, beta: false };
+  const u = settings.updates || { auto: true };
   const [state, setState] = useState(null);
   const check = async () => {
     setState({ busy: true });
     try {
-      setState(await app.checkForUpdates(!!u.beta));
+      setState(await app.checkForUpdates());
     } catch (e) {
       setState({ error: e.message });
     }
@@ -167,9 +165,6 @@ function Updates({ settings, update }) {
     <>
       <Row label="Check for updates automatically" hint="Once a day. Updates are signed, and checked before they’re installed.">
         <Toggle checked={u.auto !== false} onChange={(on) => update({ updates: { ...u, auto: on } })} />
-      </Row>
-      <Row label="Get beta updates" hint="Try new versions before everyone else.">
-        <Toggle checked={!!u.beta} onChange={(on) => update({ updates: { ...u, beta: on } })} />
       </Row>
       <Row
         label="Updates"
@@ -616,7 +611,6 @@ export default function Preferences({ settings, update, gh, onGhChanged, initial
           )}
 
           {section === 'git' && <GitSettings />}
-          {section === 'licence' && <LicencePage />}
 
           {section === 'github' && (
             <>

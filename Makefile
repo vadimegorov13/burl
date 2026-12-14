@@ -1,7 +1,7 @@
 # Shortcuts for the scripts in scripts/. Run `make` to see them all.
 
 .DEFAULT_GOAL := help
-.PHONY: help doctor setup run dev app install dist beta-key owner-key test test-ui test-rust probe harness icon clean
+.PHONY: help doctor setup run dev app install dist test test-ui test-rust probe harness icon clean
 
 TARGET := universal-apple-darwin
 APP := src-tauri/target/$(TARGET)/release/bundle/macos/Burl.app
@@ -15,7 +15,6 @@ help:
 	@echo "  make app           build the universal (Apple silicon + Intel) Burl.app"
 	@echo "  make install       build it and put it in /Applications (quits and reopens Burl)"
 	@echo "  make dist          signed, notarized DMG + update feed entry (Developer ID)"
-	@echo "  make beta-key EMAIL=… NAME=…   a licence key for a beta tester"
 	@echo "  make test          all the tests (interface and Rust)"
 	@echo "  make probe         checks in a hidden WebKit view: column highlights, the drag engine (macOS, swiftc)"
 	@echo "  make harness       a debug build the test driver can control (scripts/drive.mjs)"
@@ -40,9 +39,6 @@ install: app
 
 dist:
 	scripts/dist.sh
-
-beta-key:
-	scripts/beta-key.sh
 
 test: test-ui test-rust
 

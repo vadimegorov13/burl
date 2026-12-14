@@ -14,5 +14,4 @@ done
 [[ -d node_modules/@tauri-apps/cli ]] && ok "Tauri CLI (npm)" || bad "JavaScript tools: npm install"
 command -v rsvg-convert >/dev/null && ok "rsvg-convert (for make icon)" || echo "  · rsvg-convert missing (only needed for make icon: brew install librsvg)"
 [[ -f "$HOME/.config/mac-utilities/burl-updater-key" ]] && ok "update signing key" || echo "  · no update signing key at ~/.config/mac-utilities/burl-updater-key (only needed for make dist)"
-[[ -d ../suite-kit || -d ../../suite-kit ]] && ok "suite-kit next to this repository or its product folder (licence keys)" || echo "  · suite-kit not found next to this repository or its product folder (only needed for make beta-key)"
 exit $FAILED

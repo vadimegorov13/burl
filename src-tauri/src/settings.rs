@@ -45,7 +45,7 @@ fn defaults() -> Map<String, Value> {
         "launchpad": { "pinned": [], "snoozed": {} },
         "graphFilters": {},
         "ignoreWhitespace": false,
-        "updates": { "auto": true, "beta": false },
+        "updates": { "auto": true },
         "bounds": null,
     });
     match v {

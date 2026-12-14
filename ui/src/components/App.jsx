@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useLicence, TrialEnded } from './LicencePage.jsx';
 import { git, app, on, bus, popupMenu } from '../api.js';
 import { ui } from '../ui.js';
 import { basename } from '../lib/format.js';
@@ -314,7 +313,6 @@ export default function App() {
   const [scan, setScan] = useState(null);
   const [chooser, setChooser] = useState(null); // anchor rect while the + chooser is open
   const [lp, setLp] = useState({ data: null, loading: false, error: null });
-  const [lic] = useLicence();
   const settingsRef = useRef(null);
   const ghRef = useRef(null);
   const plusRef = useRef(null);
@@ -550,8 +548,6 @@ export default function App() {
           return s.activeTab && s.tabs.includes(s.activeTab) ? setView('repo') : undefined;
         case 'prefs':
           return setPrefs('general');
-        case 'prefs-licence':
-          return setPrefs('licence');
         case 'shortcuts':
           return setPrefs('shortcuts');
         case 'check-updates':
@@ -591,26 +587,10 @@ export default function App() {
     };
   }, [openDialog, cloneDialog, initDialog, closeTab, update, openPath, openChooser, setView]);
 
-  // A licence link that didn't work (burl://activate?key=…).
-  useEffect(
-    () =>
-      on('licence:link-error', async ({ message }) => {
-        const c = await ui.choose({
-          title: 'Burl couldn’t use that link',
-          message: `${message} You can also paste the key in Settings › Licence.`,
-          choices: [{ id: 'open', label: 'Open Settings', primary: true }],
-        });
-        if (c === 'open') setPrefs('licence');
-      }),
-    [],
-  );
-
   // Updates: once a day when allowed, and on request (Burl › Check for Updates…).
   const checkUpdates = useCallback(async (interactive) => {
-    const s = settingsRef.current;
-    const u = (s && s.updates) || {};
     try {
-      const r = await app.checkForUpdates(!!u.beta);
+      const r = await app.checkForUpdates();
       if (r.disabled) {
         if (interactive) ui.toast(r.message);
         return;
@@ -729,8 +709,7 @@ export default function App() {
         chooserOpen={!!chooser}
       />
       <div className="app-main">
-        {lic && lic.locked && <TrialEnded lic={lic} onEnterKey={() => setPrefs('licence')} />}
-        <div className="app-body" style={lic && lic.locked ? { display: 'none' } : undefined}>
+        <div className="app-body">
           {/* The repository stays mounted while you look at other views, so its state is kept. */}
           {active && (
             <div className="view-pane" style={view === 'repo' ? undefined : { display: 'none' }}>

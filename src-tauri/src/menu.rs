@@ -19,7 +19,6 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&PredefinedMenuItem::about(app, Some("About Burl"), Some(about))?)
         .separator()
         .item(&item(app, "prefs", "Settings…", Some("CmdOrCtrl+,"))?)
-        .item(&item(app, "prefs-licence", "Licence…", None)?)
         .item(&item(app, "check-updates", "Check for Updates…", None)?)
         .separator()
         .services()

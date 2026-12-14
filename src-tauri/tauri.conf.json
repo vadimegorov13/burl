@@ -21,7 +21,7 @@
     "category": "DeveloperTool",
     "shortDescription": "A Git client with a commit graph",
     "longDescription": "Burl is a fast Git client for the Mac: a colourful commit graph, staging by line, conflicts, history, blame and more. It uses your own git. No account needed.",
-    "copyright": "© 2026 Vadim Egorov. Part of the Mac Utilities Suite.",
+    "copyright": "© 2026 Vadim Egorov. MIT licence.",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.png"],
     "createUpdaterArtifacts": true,
     "macOS": {
@@ -35,10 +35,9 @@
     }
   },
   "plugins": {
-    "deep-link": { "desktop": { "schemes": ["burl"] } },
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDhFMzA3MkM3Qzk3NDFBRkQKUldUOUduVEp4M0l3am5ORWt1Y3NzZjNqV29uM29scWNZa0RqaEI2Q3lFNVR4N3A4RzZuMDNHMkgK",
-      "endpoints": ["https://raw.githubusercontent.com/vadimegorov13/burl-site/main/updates/latest.json"]
+      "endpoints": ["https://github.com/vadimegorov13/burl/releases/latest/download/latest.json"]
     }
   }
 }
