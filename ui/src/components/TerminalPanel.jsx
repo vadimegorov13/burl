@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 
 import { app } from '../api.js';
 import { ui } from '../ui.js';
 import { Icon } from './common.jsx';
+import { isMac, keys, terminalLabel } from '../platform.js';
 import {
   subscribe,
   getVersion,
@@ -122,20 +123,20 @@ export default function TerminalPanel({ root, height, setHeight }) {
           ))}
           <button
             className="icon-btn term-add"
-            title="New terminal (⌃⇧`)"
+            title={`New terminal (${keys('⌃⇧`')})`}
             onClick={() => createSession(root, hostRef.current).catch((e) => ui.error('Couldn’t start a terminal', e))}
           >
             <Icon name="plus" size={13} />
           </button>
         </div>
         <span className="ph-spacer" />
-        <button className="icon-btn" title="Clear (⌘K)" onClick={() => activeSession(root)?.term.clear()}>
+        <button className="icon-btn" title={isMac ? 'Clear (⌘K)' : 'Clear'} onClick={() => activeSession(root)?.term.clear()}>
           <Icon name="trash" size={13} />
         </button>
-        <button className="icon-btn" title="Open in Terminal.app" onClick={() => app.openTerminal(root)}>
+        <button className="icon-btn" title={terminalLabel()} onClick={() => app.openTerminal(root)}>
           <Icon name="external" size={13} />
         </button>
-        <button className="icon-btn" title="Hide terminal (⌃`)" onClick={() => setOpen(root, false)}>
+        <button className="icon-btn" title={`Hide terminal (${keys('⌃`')})`} onClick={() => setOpen(root, false)}>
           <Icon name="chevronDown" size={14} />
         </button>
       </div>

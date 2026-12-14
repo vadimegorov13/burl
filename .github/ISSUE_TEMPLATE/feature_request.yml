@@ -1,0 +1,33 @@
+name: Feature request
+description: Something Burl could do, or do better.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you're trying to do
+      description: The task or situation, in your own words. What gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+      description: How you'd like it to work. Pictures or another app that does it well are welcome.
+    validations:
+      required: true
+  - type: textarea
+    id: instead
+    attributes:
+      label: What you do instead now
+      description: The workaround you use (a git command, another app), if any.
+  - type: dropdown
+    id: os
+    attributes:
+      label: System
+      description: Where you'd use it.
+      multiple: true
+      options:
+        - macOS
+        - Windows
+        - Linux

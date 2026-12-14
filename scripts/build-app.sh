@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds the universal (Apple silicon + Intel) release Burl.app, signed ad hoc
+# macOS only. Builds the universal (Apple silicon + Intel) release Burl.app, signed ad hoc
 # unless DEVELOPER_ID names a "Developer ID Application" certificate.
 # The update archive (Burl.app.tar.gz + .sig) is signed with the update key when it's there.
 set -euo pipefail

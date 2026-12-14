@@ -1,7 +1,8 @@
-//! Updates, like VisorPro's: a signed feed in the public burl-site repository,
-//! read on request and once a day when automatic checks are on. Every update is
-//! signed with Burl's update key (~/.config/mac-utilities/burl-updater-key) and
-//! checked against the public key in tauri.conf.json before it's installed.
+//! Updates: Burl's releases are built by GitHub Actions on the public burl
+//! repository (.github/workflows/release.yml), which also writes the feed,
+//! `latest.json`, next to the downloads. It's read on request and once a day
+//! when automatic checks are on. Every update is signed with Burl's update key
+//! and checked against the public key in tauri.conf.json before it's installed.
 //! Debug builds never update.
 
 use serde_json::{json, Value};
@@ -9,17 +10,15 @@ use std::sync::Mutex;
 use tauri::AppHandle;
 use tauri_plugin_updater::UpdaterExt;
 
-pub const FEED: &str = "https://raw.githubusercontent.com/vadimegorov13/burl-site/main/updates/latest.json";
-pub const BETA_FEED: &str = "https://raw.githubusercontent.com/vadimegorov13/burl-site/main/updates/latest-beta.json";
+pub const FEED: &str = "https://github.com/vadimegorov13/burl/releases/latest/download/latest.json";
 
 static PENDING: Mutex<Option<tauri_plugin_updater::Update>> = Mutex::new(None);
 
-pub fn check(app: &AppHandle, beta: bool) -> Result<Value, String> {
+pub fn check(app: &AppHandle) -> Result<Value, String> {
     if cfg!(debug_assertions) {
         return Ok(json!({ "disabled": true, "message": "Development builds don’t update themselves." }));
     }
-    let url = if beta { BETA_FEED } else { FEED };
-    let updater = app.updater_builder().endpoints(vec![url.parse().map_err(|e: url::ParseError| e.to_string())?]).map_err(|e| e.to_string())?.build().map_err(|e| e.to_string())?;
+    let updater = app.updater_builder().endpoints(vec![FEED.parse().map_err(|e: url::ParseError| e.to_string())?]).map_err(|e| e.to_string())?.build().map_err(|e| e.to_string())?;
     let found = tauri::async_runtime::block_on(updater.check()).map_err(|e| format!("Couldn’t check for updates: {e}"))?;
     match found {
         Some(u) => {

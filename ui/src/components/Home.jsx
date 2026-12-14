@@ -5,6 +5,7 @@ import { basename, laneColor, LANE_COLORS } from '../lib/format.js';
 import { runOnRepos, subscribeOps, getOps } from '../repoOps.js';
 import { Icon, Spinner } from './common.jsx';
 import { Select } from './Dropdown.jsx';
+import { isMod, keys, revealLabel, terminalLabel } from '../platform.js';
 
 // Two panes: collections on the left (All, Favorites, Recent, your groups),
 // the selected collection's repositories on the right. Favorites and groups
@@ -245,8 +246,8 @@ function RepoRow({ path, s, op, fav, checked, selecting, home, coll, groups, reo
       { id: 'fetch', label: 'Fetch', icon: 'fetch' },
       { id: 'pull', label: 'Pull', icon: 'pull' },
       { type: 'separator' },
-      { id: 'finder', label: 'Show in Finder', icon: 'folder' },
-      { id: 'terminal', label: 'Open in Terminal', icon: 'terminal' },
+      { id: 'finder', label: revealLabel(), icon: 'folder' },
+      { id: 'terminal', label: terminalLabel(), icon: 'terminal' },
       { id: 'editor', label: 'Open in Editor', icon: 'code' },
       { id: 'copy', label: 'Copy path', icon: 'copy' },
       { type: 'separator' },
@@ -270,7 +271,7 @@ function RepoRow({ path, s, op, fav, checked, selecting, home, coll, groups, reo
     <div
       className={`hm-row${checked ? ' checked' : ''}${missing ? ' missing' : ''}${selecting ? ' selecting' : ''}${showGroups ? ' with-groups' : ''}`}
       onClick={(e) => {
-        if (e.metaKey || e.shiftKey || selecting) return onCheck(path);
+        if (isMod(e) || e.shiftKey || selecting) return onCheck(path);
         if (!s?.missing) onOpen(path);
       }}
       onContextMenu={menu}
@@ -775,7 +776,7 @@ export default function Home({ settings, update, home, onOpenPath, onOpenDialog,
                 <>
                   <Icon name="star" size={26} />
                   <h2>No favorites yet</h2>
-                  <p>Star a repository, or drag one onto Favorites on the left. Your first nine favorites open with ⌃⌘1–9.</p>
+                  <p>Star a repository, or drag one onto Favorites on the left. Your first nine favorites open with {keys('⌃⌘1–9')}.</p>
                 </>
               ) : coll.group ? (
                 <>
@@ -836,7 +837,7 @@ export default function Home({ settings, update, home, onOpenPath, onOpenDialog,
               onOpenGroup={(gid) => select(`g:${gid}`)}
             />
           ))}
-          {reorderable && paths.length > 1 && <div className="hm-hint">Drag the ⋮⋮ handle to reorder{coll.id === 'fav' ? '. Order sets the ⌃⌘1–9 shortcuts' : ''}.</div>}
+          {reorderable && paths.length > 1 && <div className="hm-hint">Drag the ⋮⋮ handle to reorder{coll.id === 'fav' ? `. Order sets the ${keys('⌃⌘1–9')} shortcuts` : ''}.</div>}
         </div>
       </section>
     </div>

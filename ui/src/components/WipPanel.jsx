@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { git, bus, popupMenu } from '../api.js';
 import { ui } from '../ui.js';
 import { Icon, PathLabel, StatusBadge } from './common.jsx';
+import { keys } from '../platform.js';
 
 const drafts = new Map(); // root -> { summary, description, amend }
 
@@ -188,7 +189,7 @@ export default function WipPanel({ root, snap, actions, diffSpec, openDiff, comm
 
   const doCommit = async () => {
     if (!canCommit) {
-      if (!staged.length && unstaged.length && !amend) ui.toast('Stage some changes first (⇧⌘A stages everything).');
+      if (!staged.length && unstaged.length && !amend) ui.toast(`Stage some changes first (${keys('⇧⌘A')} stages everything).`);
       return;
     }
     setCommitting(true);
@@ -362,7 +363,7 @@ export default function WipPanel({ root, snap, actions, diffSpec, openDiff, comm
           <span className={`summary-count${summary.length > 72 ? ' over' : ''}`}>{72 - summary.length}</span>
         </div>
         <textarea ref={descRef} className="desc-input" placeholder="Description" value={description} spellCheck onChange={(e) => setDescription(e.target.value)} onKeyDown={onKey} />
-        <button className={`btn commit-btn${canCommit ? ' primary' : ''}`} disabled={!canCommit} onClick={doCommit} title="⌘↩">
+        <button className={`btn commit-btn${canCommit ? ' primary' : ''}`} disabled={!canCommit} onClick={doCommit} title={keys('⌘↩')}>
           {committing ? 'Committing…' : label}
         </button>
       </div>

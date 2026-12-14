@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon } from './common.jsx';
+import { keys } from '../platform.js';
 
 // ------------------------------------------------------------------ Popover
 // anchor is either a rect ({left, top, right, bottom}) to drop below, or a
@@ -199,7 +200,7 @@ export function SearchList({ groups, placeholder = 'Search', onPick, footer, emp
                 <Highlight text={r.item.label} ranges={r.ranges} />
               </span>
               {r.item.detail && <span className="sl-detail">{r.item.detail}</span>}
-              {r.item.hint && <span className="sl-hint">{r.item.hint}</span>}
+              {r.item.hint && <span className="sl-hint">{keys(r.item.hint)}</span>}
             </div>
           ),
         )}
@@ -312,7 +313,7 @@ export function MenuList({ items, onPick, keyboard = true }) {
               ) : null}
             </span>
             <span className="mn-label">{it.label}</span>
-            {it.hint && <span className="mn-hint">{it.hint}</span>}
+            {it.hint && <span className="mn-hint">{keys(it.hint)}</span>}
             {it.primary && ok && <kbd className="mn-key" title="Press Return">↩</kbd>}
             {it.submenu && <Icon name="chevronRight" size={12} className="mn-arrow" />}
             {sub && sub.i === i && (

@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useLicence, TrialEnded } from './LicencePage.jsx';
 import { git, app, on, bus, popupMenu } from '../api.js';
 import { ui } from '../ui.js';
 import { basename } from '../lib/format.js';
@@ -19,14 +18,12 @@ import { useTerminals } from './TerminalPanel.jsx';
 import { applyTheme, resolveTheme, lookMigration } from '../theme.js';
 import { useRepoStatus } from '../status.js';
 import { installPointerDrag } from '../lib/pointerDrag.js';
+import { isMac, keys, revealLabel } from '../platform.js';
 
 // ------------------------------------------------------------------ VS Code-style shell
 // A title bar with a command centre, cards for the side bar, the main view
 // and the details, and a status bar along the bottom (docs/DESIGN.md).
 
-export const IS_MAC = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent || '');
-const MOD = IS_MAC ? '⌘' : 'Ctrl+';
-const ALT_MOD = IS_MAC ? '⌥⌘' : 'Ctrl+Alt+';
 
 // macOS-style window buttons at the left of the title bar (Windows and Linux keep their own frame).
 function WindowControls() {
@@ -68,15 +65,15 @@ function TopBar({ title, detail, nav, layout, account, onCommand, onAccount, onS
   return (
     <header className="topbar">
       <div className="topbar-side left">
-        {IS_MAC && <WindowControls />}
-        <BarBtn icon="arrowLeft" label="Back" hint={`${MOD}[`} disabled={!nav.canBack} onClick={nav.back} />
-        <BarBtn icon="arrowRight" label="Forward" hint={`${MOD}]`} disabled={!nav.canForward} onClick={nav.forward} />
+        {isMac && <WindowControls />}
+        <BarBtn icon="arrowLeft" label="Back" hint={keys(isMac ? '⌘[' : '⌥←')} disabled={!nav.canBack} onClick={nav.back} />
+        <BarBtn icon="arrowRight" label="Forward" hint={keys(isMac ? '⌘]' : '⌥→')} disabled={!nav.canForward} onClick={nav.forward} />
       </div>
-      <button className="command-center" onClick={onCommand} title={`Search commands, repositories and branches (${MOD}P)`}>
+      <button className="command-center" onClick={onCommand} title={`Search commands, repositories and branches (${keys('⌘P')})`}>
         <Icon name="search" size={13} />
         <span className="cc-title">{title}</span>
         {detail && <span className="cc-detail">{detail}</span>}
-        <kbd className="cc-key">{MOD}P</kbd>
+        <kbd className="cc-key">{keys('⌘P')}</kbd>
       </button>
       <div className="topbar-side right">
         {layout.map((b) => (
@@ -86,7 +83,7 @@ function TopBar({ title, detail, nav, layout, account, onCommand, onAccount, onS
         <BarBtn label={account ? account.label : 'Accounts'} onClick={onAccount} className="bar-account">
           {account && account.avatarUrl ? <img className="bar-avatar" src={account.avatarUrl} alt="" /> : <Icon name="user" size={16} />}
         </BarBtn>
-        <BarBtn icon="gear" label="Settings" hint={`${MOD},`} onClick={onSettings} />
+        <BarBtn icon="gear" label="Settings" hint={keys('⌘,')} onClick={onSettings} />
       </div>
     </header>
   );
@@ -95,9 +92,9 @@ function TopBar({ title, detail, nav, layout, account, onCommand, onAccount, onS
 // The view switcher at the top of the side card (VS Code's activity bar, placed on top).
 function ActivityStrip({ view, hasRepo, lpBadge, onView }) {
   const items = [
-    { id: 'repositories', icon: 'list', label: 'Repositories', hint: `${ALT_MOD}1` },
-    { id: 'launchpad', icon: 'radar', label: 'Radar', hint: `${ALT_MOD}2`, sub: 'pull requests, issues and uncommitted work', badge: lpBadge },
-    { id: 'repo', icon: 'branch', label: 'Graph', hint: `${ALT_MOD}3`, disabled: !hasRepo },
+    { id: 'repositories', icon: 'list', label: 'Repositories', hint: keys('⌥⌘1') },
+    { id: 'launchpad', icon: 'radar', label: 'Radar', hint: keys('⌥⌘2'), sub: 'pull requests, issues and uncommitted work', badge: lpBadge },
+    { id: 'repo', icon: 'branch', label: 'Graph', hint: keys('⌥⌘3'), disabled: !hasRepo },
   ];
   return (
     <div className="activity" role="tablist">
@@ -477,7 +474,6 @@ export default function App() {
   const [scan, setScan] = useState(null);
   const [chooser, setChooser] = useState(null); // anchor rect while the + chooser is open
   const [lp, setLp] = useState({ data: null, loading: false, error: null });
-  const [lic] = useLicence();
   const settingsRef = useRef(null);
   const ghRef = useRef(null);
   const plusRef = useRef(null);
@@ -642,7 +638,7 @@ export default function App() {
         { id: 'others', label: 'Close other tabs', enabled: s.tabs.length > 1 },
         { type: 'separator' },
         { id: 'fav', label: fav ? 'Remove from favorites' : 'Add to favorites', icon: 'star' },
-        { id: 'finder', label: 'Show in Finder', icon: 'folder' },
+        { id: 'finder', label: revealLabel(), icon: 'folder' },
         { id: 'copy', label: 'Copy path', icon: 'copy' },
       ]);
       if (id === 'close') closeTab(t);
@@ -720,8 +716,6 @@ export default function App() {
           return s.activeTab && s.tabs.includes(s.activeTab) ? setView('repo') : undefined;
         case 'prefs':
           return setPrefs('general');
-        case 'prefs-licence':
-          return setPrefs('licence');
         case 'shortcuts':
           return setPrefs('shortcuts');
         case 'check-updates':
@@ -761,26 +755,10 @@ export default function App() {
     };
   }, [openDialog, cloneDialog, initDialog, closeTab, update, openPath, openChooser, setView]);
 
-  // A licence link that didn't work (burl://activate?key=…).
-  useEffect(
-    () =>
-      on('licence:link-error', async ({ message }) => {
-        const c = await ui.choose({
-          title: 'Burl couldn’t use that link',
-          message: `${message} You can also paste the key in Settings › Licence.`,
-          choices: [{ id: 'open', label: 'Open Settings', primary: true }],
-        });
-        if (c === 'open') setPrefs('licence');
-      }),
-    [],
-  );
-
   // Updates: once a day when allowed, and on request (Burl › Check for Updates…).
   const checkUpdates = useCallback(async (interactive) => {
-    const s = settingsRef.current;
-    const u = (s && s.updates) || {};
     try {
-      const r = await app.checkForUpdates(!!u.beta);
+      const r = await app.checkForUpdates();
       if (r.disabled) {
         if (interactive) ui.toast(r.message);
         return;
@@ -900,8 +878,8 @@ export default function App() {
     const onKey = (e) => {
       const t = e.target;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
-      const back = IS_MAC ? e.metaKey && !e.shiftKey && !e.altKey && e.key === '[' : e.altKey && e.key === 'ArrowLeft';
-      const fwd = IS_MAC ? e.metaKey && !e.shiftKey && !e.altKey && e.key === ']' : e.altKey && e.key === 'ArrowRight';
+      const back = isMac ? e.metaKey && !e.shiftKey && !e.altKey && e.key === '[' : e.altKey && e.key === 'ArrowLeft';
+      const fwd = isMac ? e.metaKey && !e.shiftKey && !e.altKey && e.key === ']' : e.altKey && e.key === 'ArrowRight';
       if (!back && !fwd) return;
       e.preventDefault();
       goNav(back ? -1 : 1);
@@ -939,9 +917,9 @@ export default function App() {
   const sideWidth = Math.max(170, Math.min(520, Number(settings.sidebarWidth) || 240));
   const terminalOn = !!(active && termState(active).open);
   const layout = [
-    { id: 'side', icon: 'layoutSidebarLeft', label: settings.sidebarCollapsed ? 'Show side bar' : 'Hide side bar', hint: `${MOD}B`, on: !settings.sidebarCollapsed, onClick: () => update({ sidebarCollapsed: !settingsRef.current.sidebarCollapsed }) },
-    { id: 'term', icon: 'layoutPanel', label: 'Toggle terminal', hint: '⌃`', on: terminalOn, disabled: view !== 'repo', onClick: () => bus.emit('menu', 'toggle-terminal') },
-    { id: 'panel', icon: 'layoutSidebarRight', label: settings.panelCollapsed ? 'Show details' : 'Hide details', hint: `⇧${MOD}J`, on: !settings.panelCollapsed, disabled: view !== 'repo', onClick: () => update({ panelCollapsed: !settingsRef.current.panelCollapsed }) },
+    { id: 'side', icon: 'layoutSidebarLeft', label: settings.sidebarCollapsed ? 'Show side bar' : 'Hide side bar', hint: keys('⌘B'), on: !settings.sidebarCollapsed, onClick: () => update({ sidebarCollapsed: !settingsRef.current.sidebarCollapsed }) },
+    { id: 'term', icon: 'layoutPanel', label: 'Toggle terminal', hint: keys('⌃`'), on: terminalOn, disabled: view !== 'repo', onClick: () => bus.emit('menu', 'toggle-terminal') },
+    { id: 'panel', icon: 'layoutSidebarRight', label: settings.panelCollapsed ? 'Show details' : 'Hide details', hint: keys('⇧⌘J'), on: !settings.panelCollapsed, disabled: view !== 'repo', onClick: () => update({ panelCollapsed: !settingsRef.current.panelCollapsed }) },
   ];
   const ccTitle = view === 'repo' && active ? basename(active) : view === 'launchpad' ? 'Radar' : 'Repositories';
   const ccDetail = view === 'repo' && status ? status.branch || (status.head ? `detached at ${status.head.slice(0, 7)}` : null) : null;
@@ -975,7 +953,7 @@ export default function App() {
   );
 
   return (
-    <div className={`app vs${IS_MAC ? ' mac' : ' framed'}`}>
+    <div className={`app vs${isMac ? ' mac' : ' framed'}`}>
       <TopBar
         title={ccTitle}
         detail={ccDetail}
@@ -989,7 +967,7 @@ export default function App() {
       <div className="workbench">
         {/* The repository stays mounted while you look at other views, so its state is kept. */}
         {active && (
-          <div className="view-pane" style={view === 'repo' && !(lic && lic.locked) ? undefined : { display: 'none' }}>
+          <div className="view-pane" style={view === 'repo' ? undefined : { display: 'none' }}>
             <RepoView
               key={active}
               root={active}
@@ -1004,7 +982,7 @@ export default function App() {
             />
           </div>
         )}
-        {(view !== 'repo' || (lic && lic.locked)) && (
+        {view !== 'repo' && (
           <div className="repo-main">
             {!settings.sidebarCollapsed && (
               <div className="card side-card" style={{ width: sideWidth }}>
@@ -1025,27 +1003,23 @@ export default function App() {
             )}
             <div className="center card main-card">
               {repoTabs}
-              {lic && lic.locked ? (
-                <TrialEnded lic={lic} onEnterKey={() => setPrefs('licence')} />
-              ) : (
-                <div className="app-body">
-                  {view === 'launchpad' && (
-                    <Launchpad settings={settings} update={update} gh={gh} onOpenPath={openPath} onSignIn={() => setPrefs('github')} lp={lp} onRefresh={refreshLaunchpad} />
-                  )}
-                  {view === 'repositories' && (
-                    <Home
-                      settings={settings}
-                      update={update}
-                      home={home}
-                      onOpenPath={openPath}
-                      onOpenDialog={openDialog}
-                      onClone={cloneDialog}
-                      onInit={initDialog}
-                      onScan={() => setScan({})}
-                    />
-                  )}
-                </div>
-              )}
+              <div className="app-body">
+                {view === 'launchpad' && (
+                  <Launchpad settings={settings} update={update} gh={gh} onOpenPath={openPath} onSignIn={() => setPrefs('github')} lp={lp} onRefresh={refreshLaunchpad} />
+                )}
+                {view === 'repositories' && (
+                  <Home
+                    settings={settings}
+                    update={update}
+                    home={home}
+                    onOpenPath={openPath}
+                    onOpenDialog={openDialog}
+                    onClone={cloneDialog}
+                    onInit={initDialog}
+                    onScan={() => setScan({})}
+                  />
+                )}
+              </div>
             </div>
           </div>
         )}

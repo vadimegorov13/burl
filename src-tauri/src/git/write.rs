@@ -3,7 +3,7 @@
 //! instead of failing, so the interface can show the conflict banner.
 
 use super::read::{git_dir, head_hash, parse_github_slug, parse_name_status, remotes, repo_root, repo_state, status};
-use super::{out, out_ok, run, safe_join, sh_quote, GitError, Opts, R};
+use super::{out, out_ok, run, safe_join, sh_path, GitError, Opts, R};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -420,7 +420,7 @@ pub fn rewrite_history(root: &Path, spec: &Value) -> R<Value> {
     let pos = |h: &str| chain.iter().position(|(x, _)| x == h);
     let only = || GitError::msg("Only commits on the current branch since its last merge can be changed this way.");
     let tmp = temp_dir("burl-rebase-")?;
-    let amend = |file: &Path| format!("exec git commit --amend --only --no-verify --allow-empty -F {}", sh_quote(&file.to_string_lossy()));
+    let amend = |file: &Path| format!("exec git commit --amend --only --no-verify --allow-empty -F {}", sh_path(file));
     let mut lines: Vec<String>;
     let deepest: usize;
 
@@ -524,7 +524,7 @@ pub fn rewrite_history(root: &Path, spec: &Value) -> R<Value> {
     let base = if oldest.1 { "--root".to_string() } else { format!("{}^", oldest.0) };
     let todo = tmp.join("todo.txt");
     std::fs::write(&todo, lines.join("\n") + "\n")?;
-    let env = vec![("GIT_SEQUENCE_EDITOR".into(), format!("cp {}", sh_quote(&todo.to_string_lossy())))];
+    let env = vec![("GIT_SEQUENCE_EDITOR".into(), format!("cp {}", sh_path(&todo)))];
     let r = conflict_aware_env(root, &["rebase", "-i", "--autostash", "--no-autosquash", &base], env, None);
     let _ = std::fs::remove_dir_all(&tmp);
     r

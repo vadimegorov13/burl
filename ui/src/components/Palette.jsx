@@ -5,6 +5,7 @@ import { basename } from '../lib/format.js';
 import { current } from '../current.js';
 import { SearchList } from './Dropdown.jsx';
 import { runOnRepos } from '../repoOps.js';
+import { revealLabel, terminalLabel } from '../platform.js';
 
 // ⌘P: run any action, check out a branch, or jump to a repository by typing.
 export default function Palette({ settings, onClose, nav }) {
@@ -40,8 +41,8 @@ export default function Palette({ settings, onClose, nav }) {
           { id: 'choose-editor', label: 'Choose editor / IDE…', icon: 'code', keywords: 'vscode ide settings', run: () => bus.emit('choose-editor') },
           { id: 'term', label: 'Toggle terminal', icon: 'terminal', hint: '⌃`', keywords: 'shell console', run: () => bus.emit('menu', 'toggle-terminal') },
           { id: 'term-new', label: 'New terminal', icon: 'terminal', hint: '⌃⇧`', keywords: 'shell console', run: () => bus.emit('menu', 'new-terminal') },
-          { id: 'terminal', label: 'Open in Terminal.app', icon: 'terminal', hint: '⌥⌘T', run: () => app.openTerminal(repo.root) },
-          { id: 'finder', label: 'Show in Finder', icon: 'folder', hint: '⌥⌘F', run: () => app.reveal(repo.root) },
+          { id: 'terminal', label: terminalLabel(), icon: 'terminal', hint: '⌥⌘T', run: () => app.openTerminal(repo.root) },
+          { id: 'finder', label: revealLabel(), icon: 'folder', hint: '⌥⌘F', keywords: 'finder explorer files reveal', run: () => app.reveal(repo.root) },
           { id: 'copy-path', label: 'Copy repository path', icon: 'copy', run: () => app.copy(repo.root).then(() => ui.toast('Path copied')) },
           { id: 'refresh', label: 'Refresh', icon: 'refresh', hint: '⌘R', run: () => repo.refresh() },
         ],

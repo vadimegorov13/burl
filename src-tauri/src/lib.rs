@@ -7,11 +7,11 @@ mod avatars;
 mod editors;
 pub mod git;
 mod github;
-#[cfg(feature = "harness")]
+#[cfg(all(feature = "harness", unix))]
 mod harness;
-pub mod licence;
 mod menu;
 mod platform;
+pub mod process;
 mod pty;
 pub mod scan;
 mod settings;
@@ -40,7 +40,6 @@ pub struct AppState {
     prompts: Mutex<HashMap<u64, Sender<Option<String>>>>,
     prompt_seq: AtomicU64,
     scans: Mutex<HashMap<String, Arc<AtomicBool>>>,
-    pub licence: licence::Licensing,
     theme_source: Mutex<String>,
 }
 
@@ -283,7 +282,7 @@ fn app_op(app: &AppHandle, st: &AppState, op: &str, a: Args) -> Res {
             Ok(st.settings.update(&json!({ "recent": recent })))
         }
         "homeDir" => Ok(json!(dirs::home_dir().map(|h| h.to_string_lossy().to_string()))),
-        "appInfo" => Ok(json!({ "version": app.package_info().version.to_string(), "debug": cfg!(debug_assertions), "dataDir": st.data_dir })),
+        "appInfo" => Ok(json!({ "version": app.package_info().version.to_string(), "debug": cfg!(debug_assertions), "dataDir": st.data_dir, "platform": std::env::consts::OS })),
         "pickFolder" => {
             let o = a.v(0);
             let mut d = app.dialog().file().set_title(o["title"].as_str().unwrap_or("Choose a folder"));
@@ -359,11 +358,29 @@ fn app_op(app: &AppHandle, st: &AppState, op: &str, a: Args) -> Res {
         "editors" => Ok(json!(editors::detect(&st.data_dir))),
         "chosenEditor" => Ok(chosen_editor(st).unwrap_or(Value::Null)),
         "chooseEditorApp" => {
-            let mut d = app.dialog().file().set_title("Choose an editor or IDE").set_directory("/Applications").add_filter("Applications", &["app"]);
+            let mut d = app.dialog().file().set_title("Choose an editor or IDE");
+            #[cfg(target_os = "macos")]
+            {
+                d = d.set_directory("/Applications").add_filter("Applications", &["app"]);
+            }
+            #[cfg(windows)]
+            {
+                if let Some(dir) = std::env::var_os("ProgramFiles") {
+                    d = d.set_directory(dir);
+                }
+                d = d.add_filter("Programs", &["exe", "cmd", "bat"]);
+            }
+            #[cfg(all(unix, not(target_os = "macos")))]
+            {
+                d = d.set_directory("/usr/bin");
+            }
             if let Some(w) = &win {
                 d = d.set_parent(w);
             }
             let Some(p) = d.blocking_pick_file().and_then(|p| p.into_path().ok()) else { return Ok(Value::Null) };
+            if !editors::is_app(&p) {
+                return Err(err("That isn’t a program. Choose the editor’s app or its command-line launcher."));
+            }
             let path = p.to_string_lossy().to_string();
             let name = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
             let short = if name.chars().count() > 12 { format!("{}…", name.chars().take(11).collect::<String>()) } else { name.clone() };
@@ -517,29 +534,31 @@ fn app_op(app: &AppHandle, st: &AppState, op: &str, a: Args) -> Res {
             }
             Ok(Value::Null)
         }
-        "licence" => Ok(st.licence.status()),
-        "activateLicence" => {
-            let v = st.licence.activate(&a.s(0)?).map_err(err)?;
-            emit(app, "licence:changed", v.clone());
-            Ok(v)
+        "checkForUpdates" => updates::check(app).map_err(err),
+        "menuShortcuts" => Ok(json!(menu::shortcuts().into_iter().map(|(id, accel)| json!({ "id": id, "accel": accel })).collect::<Vec<_>>())),
+        "menuCommand" => {
+            menu_event(app, &a.s(0)?, true);
+            Ok(Value::Null)
         }
-        "deactivateLicence" => {
-            let v = st.licence.deactivate();
-            emit(app, "licence:changed", v.clone());
-            Ok(v)
-        }
-        "checkForUpdates" => updates::check(app, a.b(0)).map_err(err),
         "installUpdate" => updates::install(app).map_err(err),
         _ => Err(err(format!("Unknown app operation: {op}"))),
     }
 }
 
-/// Whether macOS itself is in Dark Mode (not the window's chosen look).
+/// Whether the system itself is in dark mode (not the window's chosen look).
 fn system_dark(w: &WebviewWindow, st: &AppState) -> bool {
+    let window_dark = || w.theme().map(|t| t == tauri::Theme::Dark).unwrap_or(true);
     if st.theme_source.lock().unwrap().as_str() == "system" {
-        return w.theme().map(|t| t == tauri::Theme::Dark).unwrap_or(true);
+        return window_dark();
     }
-    std::process::Command::new("defaults").args(["read", "-g", "AppleInterfaceStyle"]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim() == "Dark").unwrap_or(true)
+    #[cfg(target_os = "macos")]
+    {
+        process::command("defaults").args(["read", "-g", "AppleInterfaceStyle"]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim() == "Dark").unwrap_or(true)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        window_dark()
+    }
 }
 
 #[tauri::command]
@@ -601,22 +620,52 @@ fn ask_user(app: &AppHandle, prompt: String) -> Option<String> {
     r
 }
 
-// ---------------------------------------------------------------- activation links
+// ---------------------------------------------------------------- menu
 
-fn handle_url(app: &AppHandle, url: &str) {
-    let Some(key) = licence::key_from_url(url) else { return };
-    let st = app.state::<AppState>();
-    if let Some(w) = main_window(app) {
-        let _ = w.unminimize();
-        let _ = w.show();
-        let _ = w.set_focus();
-    }
-    match st.licence.activate(&key) {
-        Ok(v) => {
-            emit(app, "licence:changed", v);
-            emit(app, "menu", json!("prefs-licence"));
+/// Menu items Burl handles itself; everything else goes to the window as a `menu` event.
+/// `typed`: the interface matched the item's shortcut itself (Windows, see menu.rs);
+/// if the menu bar saw the same keys, the second of the two is dropped.
+fn menu_event(app: &AppHandle, id: &str, typed: bool) {
+    static LAST: Mutex<Option<(String, bool, std::time::Instant)>> = Mutex::new(None);
+    {
+        let mut last = LAST.lock().unwrap();
+        if let Some((i, t, at)) = last.as_ref() {
+            if i == id && *t != typed && at.elapsed() < Duration::from_millis(150) {
+                return;
+            }
         }
-        Err(message) => emit(app, "licence:link-error", json!({ "message": message })),
+        *last = Some((id.to_string(), typed, std::time::Instant::now()));
+    }
+    match id {
+        "devtools" => {
+            #[cfg(debug_assertions)]
+            if let Some(w) = main_window(app) {
+                w.open_devtools();
+            }
+        }
+        "sponsor" | "report-issue" | "github-repo" => {
+            if let Some(url) = menu::link(id) {
+                editors::open_default(url);
+            }
+        }
+        // Windows and Linux: what macOS's own menu items do there.
+        "quit" => {
+            if let Some(w) = main_window(app) {
+                save_bounds(&w, &app.state::<AppState>());
+            }
+            app.exit(0);
+        }
+        "fullscreen" | "minimize" | "maximize" => {
+            if let Some(w) = main_window(app) {
+                let _ = match id {
+                    "fullscreen" => w.set_fullscreen(!w.is_fullscreen().unwrap_or(false)),
+                    "minimize" => w.minimize(),
+                    _ if w.is_maximized().unwrap_or(false) => w.unmaximize(),
+                    _ => w.maximize(),
+                };
+            }
+        }
+        _ => emit(app, "menu", json!(id)),
     }
 }
 
@@ -727,7 +776,6 @@ pub fn run() {
         }));
     }
     let builder = builder
-        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_updater::Builder::new().build());
@@ -769,7 +817,6 @@ pub fn run() {
                 prompts: Mutex::new(HashMap::new()),
                 prompt_seq: AtomicU64::new(0),
                 scans: Mutex::new(HashMap::new()),
-                licence: licence::Licensing::open(&data_dir),
                 theme_source: Mutex::new("dark".into()),
             });
             let h5 = handle.clone();
@@ -790,43 +837,16 @@ pub fn run() {
                 Err(e) => eprintln!("askpass relay unavailable: {e}"),
             }
             app.set_menu(menu::build(&handle)?)?;
-            app.on_menu_event(|app, event| {
-                let id = event.id().0.as_str();
-                if id == "devtools" {
-                    #[cfg(debug_assertions)]
-                    if let Some(w) = main_window(app) {
-                        w.open_devtools();
-                    }
-                    return;
-                }
-                emit(app, "menu", json!(id));
-            });
+            app.on_menu_event(|app, event| menu_event(app, event.id().0.as_str(), false));
             create_window(&handle)?;
-            {
-                use tauri_plugin_deep_link::DeepLinkExt;
-                let h6 = handle.clone();
-                app.deep_link().on_open_url(move |event| {
-                    for url in event.urls() {
-                        handle_url(&h6, url.as_str());
-                    }
-                });
-                if let Ok(Some(urls)) = app.deep_link().get_current() {
-                    let h7 = handle.clone();
-                    std::thread::spawn(move || {
-                        std::thread::sleep(Duration::from_millis(1500));
-                        for u in urls {
-                            handle_url(&h7, u.as_str());
-                        }
-                    });
-                }
-            }
-            #[cfg(feature = "harness")]
+            #[cfg(all(feature = "harness", unix))]
             harness::start(handle.clone());
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("error while building Burl");
     app.run(|handle, event| match event {
+        #[cfg(target_os = "macos")]
         tauri::RunEvent::Reopen { .. } => {
             if main_window(handle).is_none() {
                 let _ = create_window(handle);
@@ -845,12 +865,12 @@ pub fn run() {
     });
 }
 
-#[cfg(feature = "harness")]
+#[cfg(all(feature = "harness", unix))]
 #[tauri::command]
 fn harness_result(id: u64, payload: Value) {
     harness::result(id, payload);
 }
 
-#[cfg(not(feature = "harness"))]
+#[cfg(not(all(feature = "harness", unix)))]
 #[tauri::command]
 fn harness_result(_id: u64, _payload: Value) {}

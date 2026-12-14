@@ -583,6 +583,21 @@ pub fn lfs_files(root: &Path) -> R<Value> {
     Ok(Value::Array(files))
 }
 
+/// The first bad commit once it's found, when the log doesn't say (newer git
+/// doesn't always write the line): the bad commit is the only one left that
+/// isn't known to be good.
+fn only_candidate(root: &Path, bad: &Value, good: &[Value]) -> Option<String> {
+    let bad = bad.as_str()?;
+    if good.is_empty() {
+        return None;
+    }
+    let mut args = vec!["rev-list".to_string(), bad.to_string(), "--not".to_string()];
+    args.extend(good.iter().filter_map(|g| g.as_str().map(String::from)));
+    let s = out(root, &args).ok()?;
+    let left: Vec<&str> = s.lines().filter(|l| !l.is_empty()).collect();
+    (left == [bad]).then(|| bad.to_string())
+}
+
 pub fn bisect_state(root: &Path, dir: &Path) -> Value {
     if !dir.join("BISECT_START").exists() {
         return Value::Null;
@@ -604,7 +619,11 @@ pub fn bisect_state(root: &Path, dir: &Path) -> Value {
         }
     }
     let log = read_git_file(dir, "BISECT_LOG").unwrap_or_default();
-    let first_bad = log.lines().rev().find_map(|l| l.strip_prefix("# first bad commit: [").map(|r| r.split(']').next().unwrap_or("").to_string()));
+    let first_bad = log
+        .lines()
+        .rev()
+        .find_map(|l| l.strip_prefix("# first bad commit: [").map(|r| r.split(']').next().unwrap_or("").to_string()))
+        .or_else(|| only_candidate(root, &bad, &good));
     let start = read_git_file(dir, "BISECT_START").unwrap_or_default().trim().to_string();
     json!({ "active": true, "bad": bad, "good": good, "skipped": skipped, "firstBad": first_bad, "startedFrom": start })
 }

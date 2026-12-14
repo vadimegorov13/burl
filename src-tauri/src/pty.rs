@@ -1,5 +1,5 @@
 //! Built-in terminals: one pseudo-terminal per session running your login
-//! shell in the repository folder. Output is batched (about 60 times a
+//! shell (PowerShell on Windows) in the repository folder. Output is batched (about 60 times a
 //! second) before it goes to the window, so chatty commands don't flood it.
 
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
@@ -25,13 +25,27 @@ pub struct Terminals {
     emit: Emit,
 }
 
-fn shell_path() -> String {
+/// The shell to run, and its arguments.
+#[cfg(unix)]
+fn shell() -> (String, Vec<&'static str>) {
     if let Ok(s) = std::env::var("SHELL") {
         if std::path::Path::new(&s).exists() {
-            return s;
+            return (s, vec!["-l"]);
         }
     }
-    if std::path::Path::new("/bin/zsh").exists() { "/bin/zsh".into() } else { "/bin/bash".into() }
+    let sh = ["/bin/zsh", "/bin/bash", "/usr/bin/bash", "/bin/sh"].into_iter().find(|p| std::path::Path::new(p).exists()).unwrap_or("/bin/sh");
+    (sh.into(), vec!["-l"])
+}
+
+/// PowerShell 7 when it's installed, then Windows PowerShell, then the Command Prompt.
+#[cfg(windows)]
+fn shell() -> (String, Vec<&'static str>) {
+    for ps in ["pwsh", "powershell"] {
+        if let Some(p) = crate::process::which(ps) {
+            return (p.to_string_lossy().into_owned(), vec!["-NoLogo"]);
+        }
+    }
+    (std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into()), vec![])
 }
 
 /// Bytes that form whole UTF-8 characters; a character cut in half waits for the next read.
@@ -56,11 +70,11 @@ impl Terminals {
 
     pub fn create(&self, cwd: &str, cols: u16, rows: u16) -> Result<Value, String> {
         let id = format!("t{}", self.seq.fetch_add(1, Ordering::SeqCst) + 1);
-        let shell = shell_path();
+        let (shell, args) = shell();
         let pty = native_pty_system();
         let pair = pty.openpty(PtySize { rows: rows.max(1), cols: cols.max(2), pixel_width: 0, pixel_height: 0 }).map_err(|e| e.to_string())?;
         let mut cmd = CommandBuilder::new(&shell);
-        cmd.arg("-l");
+        cmd.args(args);
         let dir = if !cwd.is_empty() && std::path::Path::new(cwd).is_dir() { cwd.to_string() } else { dirs::home_dir().map(|h| h.to_string_lossy().to_string()).unwrap_or_else(|| "/".into()) };
         cmd.cwd(dir);
         for (k, _) in std::env::vars() {
@@ -133,7 +147,7 @@ impl Terminals {
             sessions.lock().unwrap().remove(&sid);
             emit("term:exit", json!({ "id": sid, "exitCode": code }));
         });
-        let name = std::path::Path::new(&shell).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let name = std::path::Path::new(&shell).file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         Ok(json!({ "id": id, "shell": name, "pid": pid }))
     }
 
@@ -151,6 +165,14 @@ impl Terminals {
     }
 
     /// The program running in each session (zsh, node, vim…), for tab titles.
+    /// Windows has no process group to ask, so tabs keep the shell's name there.
+    #[cfg(windows)]
+    pub fn titles(&self, _ids: &[String]) -> Value {
+        json!({})
+    }
+
+    /// The program running in each session (zsh, node, vim…), for tab titles.
+    #[cfg(unix)]
     pub fn titles(&self, ids: &[String]) -> Value {
         let sessions = self.sessions.lock().unwrap();
         let mut out = serde_json::Map::new();
@@ -192,7 +214,7 @@ fn process_name(pid: i32) -> Option<String> {
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn process_name(pid: i32) -> Option<String> {
     std::fs::read_to_string(format!("/proc/{pid}/comm")).ok().map(|s| s.trim().to_string())
 }

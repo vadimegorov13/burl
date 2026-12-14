@@ -1,8 +1,11 @@
 [package]
 name = "burl"
 version = "1.0.0"
-description = "Burl: a fast Git client with a commit graph. No account, no subscription."
+description = "Burl: a fast Git client with a commit graph, for macOS, Windows and Linux. Free and open source."
 authors = ["Vadim Egorov"]
+license = "MIT"
+repository = "https://github.com/vadimegorov13/burl"
+homepage = "https://burl.vadegor.com"
 edition = "2021"
 rust-version = "1.80"
 
@@ -17,23 +20,23 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2"
-tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
-tauri-plugin-deep-link = "2"
+tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 portable-pty = "0.9"
 notify = "8"
 ureq = { version = "2", features = ["json"] }
-ed25519-dalek = "2"
 base64 = "0.22"
 sha1 = "0.10"
 md5 = "0.7"
 dirs = "6"
-libc = "0.2"
+getrandom = "0.3"
 regex = "1"
 url = "2"
-keyring = { version = "3", features = ["apple-native"] }
+# The system's own password store on each OS: Keychain, Credential Manager, and the
+# Secret Service (GNOME Keyring, KWallet) over D-Bus with pure-Rust encryption.
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
@@ -41,10 +44,7 @@ objc2-foundation = { version = "0.3", features = ["NSString", "NSData", "NSDicti
 objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSButton", "NSControl", "NSView", "NSResponder", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphics"] }
 objc2-web-kit = { version = "0.3", features = ["WKWebView", "WKSnapshotConfiguration", "block2", "objc2-app-kit"] }
 block2 = "0.6"
-security-framework = "3"
-security-framework-sys = "2"
-core-foundation = "0.10"
-core-foundation-sys = "0.8"
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"

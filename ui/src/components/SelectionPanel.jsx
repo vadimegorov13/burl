@@ -4,8 +4,9 @@ import { ui } from '../ui.js';
 import { relativeTime, shortHash } from '../lib/format.js';
 import { Avatar, Icon, Spinner } from './common.jsx';
 import { FileRow } from './WipPanel.jsx';
+import { keys } from '../platform.js';
 
-const HINT = '⌘-click to add or remove · ⇧-click for a range · Esc to clear';
+const hint = () => keys('⌘-click to add or remove · ⇧-click for a range · Esc to clear');
 
 /** Right-hand panel when several commits are selected in the graph. */
 export function MultiPanel({ snap, hashes, actions, onSelectCommit, onClear }) {
@@ -92,7 +93,7 @@ export function MultiPanel({ snap, hashes, actions, onSelectCommit, onClear }) {
             </div>
           ))}
         </div>
-        <div className="ms-hint">{HINT}</div>
+        <div className="ms-hint">{hint()}</div>
       </div>
     </div>
   );

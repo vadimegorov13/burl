@@ -10,6 +10,7 @@ import { avatarImage, useAvatarVersion } from '../avatars.js';
 import { COLUMN_DEFS, DEFAULT_COLUMNS, resolveColumns } from '../lib/columns.js';
 import { currentTheme, isLightColor, onThemeChange, themeVersion } from '../theme.js';
 import { Popover } from './Dropdown.jsx';
+import { isMod, keys } from '../platform.js';
 
 const ROW_H = 32;
 const LANE_W = 20;
@@ -459,14 +460,14 @@ export default function Graph({ snap, layout, refMap, selection, onSelectCommit,
     onSelectCommits(hashes, focus, anchor);
   };
 
-  // ⌘-click adds/removes a commit, ⇧-click selects a range (⌘⇧ adds a range).
+  // ⌘-click (Ctrl-click on Windows and Linux) adds/removes a commit, ⇧-click selects a range (⌘⇧ adds a range).
   const clickRow = (r, i, e) => {
-    if (r.isWip || !e || (!e.metaKey && !e.shiftKey)) return selectRow(r);
+    if (r.isWip || !e || (!isMod(e) && !e.shiftKey)) return selectRow(r);
     const current = selection?.type === 'commits' ? selection.hashes : selection?.type === 'commit' ? [selection.hash] : [];
     if (e.shiftKey) {
       const range = rangeTo(i);
       if (!range) return selectRow(r);
-      const hashes = e.metaKey ? [...new Set([...current, ...range])] : range;
+      const hashes = isMod(e) ? [...new Set([...current, ...range])] : range;
       return pickMany(hashes, r.hash, anchorHash);
     }
     const has = current.includes(r.hash);
@@ -532,7 +533,7 @@ export default function Graph({ snap, layout, refMap, selection, onSelectCommit,
             return;
           }
           if (e.button !== 0) return;
-          if (e.metaKey || e.shiftKey) {
+          if (isMod(e) || e.shiftKey) {
             e.preventDefault();
             scrollRef.current?.focus();
           }
@@ -603,7 +604,7 @@ export default function Graph({ snap, layout, refMap, selection, onSelectCommit,
             <input
               ref={searchRef}
               value={query}
-              placeholder="Search  ⌘F"
+              placeholder={`Search  ${keys('⌘F')}`}
               spellCheck={false}
               onChange={(e) => {
                 setQuery(e.target.value);
@@ -623,7 +624,7 @@ export default function Graph({ snap, layout, refMap, selection, onSelectCommit,
             {matches && <span className="g-search-count">{matches.length ? `${matchPos >= 0 ? matchPos + 1 : 0}/${matches.length}` : 'none'}</span>}
             {matches && matches.length > 0 && (
               <>
-                <button className="icon-btn" onClick={() => jump(-1)} title="Previous (⇧↩)">
+                <button className="icon-btn" onClick={() => jump(-1)} title={`Previous (${keys('⇧↩')})`}>
                   <Icon name="chevronUp" size={12} />
                 </button>
                 <button className="icon-btn" onClick={() => jump(1)} title="Next (↩)">

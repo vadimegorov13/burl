@@ -45,7 +45,7 @@ fn defaults() -> Map<String, Value> {
         "launchpad": { "pinned": [], "snoozed": {} },
         "graphFilters": {},
         "ignoreWhitespace": false,
-        "updates": { "auto": true, "beta": false },
+        "updates": { "auto": true },
         "bounds": null,
     });
     match v {
@@ -137,7 +137,9 @@ impl Settings {
     }
 }
 
-/// ~/Library/Application Support/Burl, created on first use. The first time,
+/// Burl's folder in the system's data folder, created on first use:
+/// ~/Library/Application Support/Burl on macOS, %APPDATA%\Burl on Windows,
+/// ~/.local/share/Burl (or $XDG_DATA_HOME/Burl) on Linux. The first time,
 /// settings and the picture cache from Arbor (the app's old name) come along.
 pub fn data_dir() -> PathBuf {
     let base = dirs::data_dir().unwrap_or_else(|| std::env::temp_dir());

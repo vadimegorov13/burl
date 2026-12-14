@@ -3,6 +3,7 @@ import { subscribe, closeModal, closeMenu, dismissToast } from '../ui.js';
 import { Popover, MenuList } from './Dropdown.jsx';
 import { app } from '../api.js';
 import { Icon, Spinner } from './common.jsx';
+import { remembersIt } from '../platform.js';
 
 function useAutofocus() {
   const ref = useRef(null);
@@ -189,7 +190,7 @@ function ErrorModal({ m }) {
           <Icon name="key" size={16} />
           <div>
             <b>The server didn’t accept your login.</b> Private repos over HTTPS need a <i>personal access token</i> in place of your
-            password. Create one, then try again. Burl asks for it and macOS Keychain remembers it.
+            password. Create one, then try again: Burl asks for it, and {remembersIt()}
             <div className="help-actions">
               <button className="btn btn-sm" onClick={() => app.openExternal(TOKEN_URL)}>
                 <Icon name="external" size={12} /> Create a GitHub token
@@ -361,7 +362,7 @@ function AskpassModal({ m }) {
             <button type="button" className="link-btn inline" onClick={() => app.openExternal(TOKEN_URL)}>
               Create one
             </button>
-            . macOS Keychain will remember it.
+            . {remembersIt()}
           </p>
         )}
         <button type="submit" hidden />

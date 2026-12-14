@@ -2,11 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { app, git } from '../api.js';
 import { ui } from '../ui.js';
 import { current } from '../current.js';
-import { LicencePage } from './LicencePage.jsx';
 import { Icon, Spinner } from './common.jsx';
 import { Select, Toggle } from './Dropdown.jsx';
 import { COLUMN_DEFS, DEFAULT_COLUMNS, resolveColumns } from '../lib/columns.js';
 import { THEMES, ACCENTS, derive, findTheme, currentTheme } from '../theme.js';
+import { fileManager, isMac, isWindows, keys, systemName } from '../platform.js';
 
 const SECTIONS = [
   { id: 'appearance', label: 'Appearance', icon: 'edit' },
@@ -15,9 +15,13 @@ const SECTIONS = [
   { id: 'git', label: 'Git', icon: 'branch' },
   { id: 'graph', label: 'Commit graph', icon: 'commit' },
   { id: 'shortcuts', label: 'Shortcuts', icon: 'keyboard' },
-  { id: 'licence', label: 'Licence', icon: 'key' },
 ];
 
+// How GPG asks for a passphrase on each system.
+const PINENTRY = () =>
+  isMac ? 'pinentry-mac (brew install pinentry-mac)' : isWindows ? 'Gpg4win’s pinentry (gpg4win.org)' : 'your desktop’s pinentry (for example pinentry-gnome3)';
+
+// Written the Mac way; keys() shows them as Ctrl+… on Windows and Linux.
 const SHORTCUTS = [
   ['⌘P', 'Command palette'],
   ['⌘,', 'Settings'],
@@ -44,7 +48,7 @@ const SHORTCUTS = [
   ['⌘B', 'New branch'],
   ['⇧⌘S · ⌥⇧⌘S', 'Stash · pop'],
   ['⌃` · ⌃⇧`', 'Toggle terminal · new terminal'],
-  ['⇧⌘E · ⌥⌘T · ⌥⌘F', 'Open in editor · Terminal.app · Finder'],
+  ['⇧⌘E · ⌥⌘T · ⌥⌘F', () => `Open in editor · ${isMac ? 'Terminal.app' : 'a terminal window'} · ${fileManager()}`],
   ['⌘J · ⇧⌘J', 'Toggle sidebar · details panel'],
   ['⌘R', 'Refresh'],
   ['Esc', 'Close diff / dialog'],
@@ -98,7 +102,7 @@ function GitSettings() {
   return (
     <>
       <h2>Git</h2>
-      <p className="pref-hint">These are your own git settings (~/.gitconfig), the same ones git uses in Terminal. Burl has no separate copy.</p>
+      <p className="pref-hint">These are your own git settings (~/.gitconfig), the same ones git uses in {isMac ? 'Terminal' : 'a terminal'}. Burl has no separate copy.</p>
       <h3 className="pref-sub">You</h3>
       <Row label="Name" hint="On every commit you make.">
         <TextSetting value={g['user.name']} placeholder="Your Name" onSave={(v) => set('global', 'user.name', v)} />
@@ -115,7 +119,7 @@ function GitSettings() {
         </Row>
       )}
       <h3 className="pref-sub">Signing</h3>
-      <Row label="Sign commits" hint="Adds a verified signature to every commit. GPG keys ask for their passphrase through pinentry-mac (brew install pinentry-mac); SSH keys use your ssh-agent, and Burl asks for the passphrase if the key isn’t loaded.">
+      <Row label="Sign commits" hint={`Adds a verified signature to every commit. GPG keys ask for their passphrase through ${PINENTRY()}; SSH keys use your ssh-agent, and Burl asks for the passphrase if the key isn’t loaded.`}>
         <Toggle checked={signing} onChange={(on) => set('global', 'commit.gpgsign', on ? 'true' : null)} />
       </Row>
       <Row label="Signature type">
@@ -153,12 +157,12 @@ function GitSettings() {
 // ---------------------------------------------------------------- updates
 
 function Updates({ settings, update }) {
-  const u = settings.updates || { auto: true, beta: false };
+  const u = settings.updates || { auto: true };
   const [state, setState] = useState(null);
   const check = async () => {
     setState({ busy: true });
     try {
-      setState(await app.checkForUpdates(!!u.beta));
+      setState(await app.checkForUpdates());
     } catch (e) {
       setState({ error: e.message });
     }
@@ -167,9 +171,6 @@ function Updates({ settings, update }) {
     <>
       <Row label="Check for updates automatically" hint="Once a day. Updates are signed, and checked before they’re installed.">
         <Toggle checked={u.auto !== false} onChange={(on) => update({ updates: { ...u, auto: on } })} />
-      </Row>
-      <Row label="Get beta updates" hint="Try new versions before everyone else.">
-        <Toggle checked={!!u.beta} onChange={(on) => update({ updates: { ...u, beta: on } })} />
       </Row>
       <Row
         label="Updates"
@@ -198,6 +199,32 @@ function Updates({ settings, update }) {
         )}
       </Row>
     </>
+  );
+}
+
+// ---------------------------------------------------------------- about
+
+const LINKS = [
+  { label: 'Burl on GitHub', icon: 'github', url: 'https://github.com/vadimegorov13/burl' },
+  { label: 'Report an Issue…', icon: 'alert', url: 'https://github.com/vadimegorov13/burl/issues/new/choose' },
+  { label: 'Sponsor Burl…', icon: 'star', url: 'https://github.com/sponsors/vadimegorov13' },
+];
+
+function AboutBurl() {
+  const [info, setInfo] = useState(null);
+  useEffect(() => {
+    app.appInfo().then(setInfo, () => {});
+  }, []);
+  return (
+    <Row label={info ? `Burl ${info.version}` : 'Burl'} hint="Free and open source under the MIT licence. If Burl helps you, sponsoring it on GitHub keeps it going.">
+      <div className="row-gap">
+        {LINKS.map((l) => (
+          <button key={l.url} className="btn btn-sm" onClick={() => app.openExternal(l.url)}>
+            <Icon name={l.icon} size={12} /> {l.label}
+          </button>
+        ))}
+      </div>
+    </Row>
   );
 }
 
@@ -302,7 +329,7 @@ function Appearance({ settings, update }) {
   return (
     <>
       <h2>Appearance</h2>
-      <Row label="Match macOS light / dark" hint="Switch themes automatically when macOS changes between light and dark mode.">
+      <Row label={`Match ${systemName()} light / dark`} hint={`Switch themes automatically when ${systemName()} changes between light and dark mode.`}>
         <Toggle checked={follow} onChange={(on) => update({ themeFollowSystem: on })} />
       </Row>
       {follow && (
@@ -586,7 +613,7 @@ export default function Preferences({ settings, update, gh, onGhChanged, initial
                   width={260}
                 />
               </Row>
-              <Row label="Editor / IDE" hint="The Editor button and ⇧⌘E open repositories here. Files you open from a diff use it too.">
+              <Row label="Editor / IDE" hint={`The Editor button and ${keys('⇧⌘E')} open repositories here. Files you open from a diff use it too.`}>
                 <Select
                   value={settings.editor || 'default'}
                   width={240}
@@ -612,11 +639,12 @@ export default function Preferences({ settings, update, gh, onGhChanged, initial
               </Row>
               <h3 className="pref-sub">Updates</h3>
               <Updates settings={settings} update={update} />
+              <h3 className="pref-sub">About</h3>
+              <AboutBurl />
             </>
           )}
 
           {section === 'git' && <GitSettings />}
-          {section === 'licence' && <LicencePage />}
 
           {section === 'github' && (
             <>
@@ -670,8 +698,8 @@ export default function Preferences({ settings, update, gh, onGhChanged, initial
               <div className="shortcuts">
                 {SHORTCUTS.map(([k, d]) => (
                   <div key={k} className="shortcut">
-                    <kbd>{k}</kbd>
-                    <span>{d}</span>
+                    <kbd>{keys(k)}</kbd>
+                    <span>{typeof d === 'function' ? d() : d}</span>
                   </div>
                 ))}
               </div>
