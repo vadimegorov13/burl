@@ -1,4 +1,4 @@
-//! Test harness (only in builds with `--features harness`): a Unix socket at
+//! Test harness (only in builds with `--features harness`, macOS and Linux): a Unix socket at
 //! $BURL_HARNESS_SOCK takes one JSON command per line and answers one line.
 //!   {"eval": "<async JS body>"}   runs it in the window, answers {ok, value | error}
 //!   {"shot": "/path/out.png"}     saves a picture of the window's contents
@@ -36,6 +36,12 @@ fn eval(app: &AppHandle, js: &str) -> Value {
     rx.recv_timeout(Duration::from_secs(120)).unwrap_or(json!({ "ok": false, "error": "timeout" }))
 }
 
+#[cfg(not(target_os = "macos"))]
+fn shot(_app: &AppHandle, _path: &str) -> Value {
+    json!({ "ok": false, "error": "Pictures of the window are macOS-only for now." })
+}
+
+#[cfg(target_os = "macos")]
 fn shot(app: &AppHandle, path: &str) -> Value {
     let Some(w) = app.get_webview_window("main") else { return json!({ "ok": false, "error": "no window" }) };
     let (tx, rx) = channel();

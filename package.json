@@ -2,17 +2,26 @@
   "name": "burl",
   "productName": "Burl",
   "version": "1.0.0",
-  "description": "Burl: a fast Git client for the Mac with a commit graph. No account, no subscription.",
-  "license": "UNLICENSED",
+  "description": "Burl: a fast Git client with a commit graph, for macOS, Windows and Linux. Free and open source; no account, no subscription.",
+  "license": "MIT",
+  "homepage": "https://burl.vadegor.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/vadimegorov13/burl.git"
+  },
+  "bugs": {
+    "url": "https://github.com/vadimegorov13/burl/issues"
+  },
   "private": true,
   "scripts": {
     "build": "node build.mjs",
     "dev": "tauri dev",
-    "test": "node --test tests/ui/*.mjs && cd src-tauri && cargo test --release",
+    "test": "node --test tests/ui/*.mjs && node build.mjs && cd src-tauri && cargo test",
     "test:ui": "node --test tests/ui/*.mjs",
-    "test:rust": "cd src-tauri && cargo test",
+    "test:rust": "node build.mjs && cd src-tauri && cargo test",
     "icon": "node scripts/make-icon.mjs",
-    "app": "tauri build --bundles app --target universal-apple-darwin",
+    "app": "tauri build",
+    "app:mac": "tauri build --bundles app --target universal-apple-darwin",
     "dist": "scripts/dist.sh"
   },
   "devDependencies": {
