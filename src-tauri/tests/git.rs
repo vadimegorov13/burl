@@ -901,7 +901,8 @@ fn scan_finds_repos_by_depth() {
         let v = scan(r, &ScanOpts { max_depth: depth, skip_hidden: !hidden, nested }, &|| false, &|_| {});
         v["repos"].as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).collect()
     };
-    let p = |s: &str| r.join(s).to_string_lossy().to_string();
+    // Joined part by part, so the separators are the system's (\ on Windows).
+    let p = |s: &str| s.split('/').fold(r.to_path_buf(), |a, c| a.join(c)).to_string_lossy().to_string();
     assert_eq!(run(1, false, false), [p("top")]);
     assert_eq!(run(3, false, false), [p("top"), p("work/client/app"), p("work/client/app2")]);
     let all = run(usize::MAX, false, false);
