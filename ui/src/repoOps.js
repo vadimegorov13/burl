@@ -3,6 +3,7 @@
 import { git } from './api.js';
 import { ui } from './ui.js';
 import { basename } from './lib/format.js';
+import { startJob } from './jobs.js';
 
 let ops = {}; // path -> { state: 'queued'|'running'|'ok'|'error', kind, msg }
 const listeners = new Set();
@@ -44,6 +45,7 @@ export async function runOnRepos(paths, kind, { pullMode = 'ff', label = '', onE
   let failed = 0;
   const verb = kind === 'fetch' ? 'Fetching' : 'Pulling';
   const prog = ui.progress(`${verb} ${label || `${list.length} repositories`}…`);
+  const job = startJob(`${verb} ${list.length} repositor${list.length === 1 ? 'y' : 'ies'}`);
   let done = 0;
   const worker = async () => {
     while (i < list.length) {
@@ -63,10 +65,12 @@ export async function runOnRepos(paths, kind, { pullMode = 'ff', label = '', onE
       }
       done++;
       prog.update(`${basename(p)} · ${done}/${list.length}`);
+      job.update(`${verb} repositories · ${done} of ${list.length}`);
       onEach(p);
     }
   };
   await Promise.all(Array.from({ length: Math.min(4, list.length) }, worker));
+  job.done();
   const what = `${list.length} repositor${list.length === 1 ? 'y' : 'ies'}`;
   if (failed) {
     prog.close();

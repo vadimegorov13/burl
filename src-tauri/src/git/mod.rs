@@ -3,6 +3,7 @@
 //! shell syntax. Burl never links a Git library: what you see is what `git`
 //! itself says, with your config, hooks, signing and credential helpers.
 
+pub mod log;
 pub mod read;
 pub mod write;
 
@@ -172,6 +173,7 @@ pub fn run_raw<S: AsRef<str>>(cwd: &Path, args: &[S], o: Opts) -> R<RawOut> {
         cmd.env("GIT_OPTIONAL_LOCKS", "0");
     }
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let started = std::time::Instant::now();
     let mut child = cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             GitError::msg(git_missing())
@@ -219,6 +221,7 @@ pub fn run_raw<S: AsRef<str>>(cwd: &Path, args: &[S], o: Opts) -> R<RawOut> {
     let status = child.wait()?;
     let code = status.code().unwrap_or(-1);
     let stderr = String::from_utf8_lossy(&err).to_string();
+    log::record(&args, code, started.elapsed().as_millis() as u64, &stdout, &stderr);
     let ok: &[i32] = if o.ok.is_empty() { &[0] } else { o.ok };
     if ok.contains(&code) {
         Ok(RawOut { stdout, stderr, code })

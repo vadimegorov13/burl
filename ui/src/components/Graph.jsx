@@ -300,12 +300,20 @@ function ColumnsMenu({ cols, settings, updateSettings }) {
   );
 }
 
-export default function Graph({ snap, layout, refMap, selection, onSelectCommit, onSelectCommits, onSelectWip, actions, scrollTarget, onLoadMore, hidden, settings, updateSettings }) {
+// Where each repository's graph was scrolled to, so coming back to its tab finds it there.
+const scrollMemory = new Map();
+
+export default function Graph({ scrollKey, snap, layout, refMap, selection, onSelectCommit, onSelectCommits, onSelectWip, actions, scrollTarget, onLoadMore, hidden, settings, updateSettings }) {
   const scrollRef = useRef(null);
   const canvasRef = useRef(null);
   const searchRef = useRef(null);
   const gearRef = useRef(null);
-  const [scrollTop, setScrollTop] = useState(0);
+  const [scrollTop, setScrollTop] = useState(() => scrollMemory.get(scrollKey) || 0);
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    const top = scrollMemory.get(scrollKey);
+    if (el && top) el.scrollTop = top;
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const [viewH, setViewH] = useState(800);
   const [sbw, setSbw] = useState(0);
   const [query, setQuery] = useState('');
@@ -491,6 +499,7 @@ export default function Graph({ snap, layout, refMap, selection, onSelectCommit,
   const onScroll = (e) => {
     const el = e.currentTarget;
     setScrollTop(el.scrollTop);
+    if (scrollKey) scrollMemory.set(scrollKey, el.scrollTop);
     if (el.scrollTop + el.clientHeight > rows.length * ROW_H - 40 * ROW_H) onLoadMore();
   };
 

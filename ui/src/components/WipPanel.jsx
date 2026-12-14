@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { git, bus, popupMenu } from '../api.js';
 import { ui } from '../ui.js';
 import { Icon, PathLabel, StatusBadge } from './common.jsx';
@@ -40,6 +40,44 @@ const ROW_H = 27;
 const LIST_PAD = 6;
 const MIN_ROWS = 3.5;
 
+// Long lists draw only the rows in view (and a screenful around them): a
+// repository with thousands of changed files would otherwise take a moment to
+// draw each time, and leave the details card empty meanwhile.
+const WINDOW_FROM = 150;
+const OVERSCAN = 30;
+
+function FileList({ files, emptyText, row }) {
+  const ref = useRef(null);
+  const [view, setView] = useState({ top: 0, h: 800 });
+  const big = files.length > WINDOW_FROM;
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!big || !el) return undefined;
+    const measure = () => setView((v) => (v.top === el.scrollTop && v.h === el.clientHeight ? v : { top: el.scrollTop, h: el.clientHeight || 800 }));
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [big]);
+  if (!big) {
+    return (
+      <div className="fs-list">
+        {files.length === 0 && <div className="fs-empty">{emptyText}</div>}
+        {files.map(row)}
+      </div>
+    );
+  }
+  const first = Math.max(0, Math.floor(view.top / ROW_H) - OVERSCAN);
+  const last = Math.min(files.length, Math.ceil((view.top + view.h) / ROW_H) + OVERSCAN);
+  return (
+    <div className="fs-list" ref={ref} onScroll={(e) => setView({ top: e.currentTarget.scrollTop, h: e.currentTarget.clientHeight || 800 })}>
+      <div style={{ height: first * ROW_H }} />
+      {files.slice(first, last).map(row)}
+      <div style={{ height: (files.length - last) * ROW_H }} />
+    </div>
+  );
+}
+
 function FileSection({ title, kind, files, buttons, actions, diffSpec, openDiff, emptyText, hoverAction }) {
   const [collapsed, setCollapsed] = useState(false);
   // Equal shares, but a list never grows past its own content: short lists show
@@ -57,9 +95,10 @@ function FileSection({ title, kind, files, buttons, actions, diffSpec, openDiff,
         <div className="fs-actions">{files.length > 0 && buttons}</div>
       </div>
       {!collapsed && (
-        <div className="fs-list">
-          {files.length === 0 && <div className="fs-empty">{emptyText}</div>}
-          {files.map((f) => (
+        <FileList
+          files={files}
+          emptyText={emptyText}
+          row={(f) => (
             <FileRow
               key={f.path}
               file={f}
@@ -68,8 +107,8 @@ function FileSection({ title, kind, files, buttons, actions, diffSpec, openDiff,
               onContextMenu={() => actions.fileMenu(f, kind)}
               hoverAction={hoverAction(f)}
             />
-          ))}
-        </div>
+          )}
+        />
       )}
     </div>
   );

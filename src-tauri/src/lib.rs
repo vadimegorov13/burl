@@ -230,7 +230,22 @@ fn git_op(app: &AppHandle, st: &AppState, op: &str, a: Args) -> Res {
 async fn git_call(app: AppHandle, op: String, args: Vec<Value>) -> Res {
     tauri::async_runtime::spawn_blocking(move || {
         let st = app.state::<AppState>();
-        git_op(&app, &st, &op, Args(&args))
+        if !git::log::records(&op) {
+            return git_op(&app, &st, &op, Args(&args));
+        }
+        // An action: keep the git it ran for the status bar and Git Output (git/log.rs).
+        let rec = git::log::begin();
+        let at = git::log::now_ms();
+        let started = std::time::Instant::now();
+        let r = git_op(&app, &st, &op, Args(&args));
+        let error = r.as_ref().err().map(|e| e["message"].as_str().unwrap_or("Failed").to_string());
+        let background = args.iter().any(|v| v["background"].as_bool() == Some(true));
+        // the repository it ran in: the first argument, or a clone's destination
+        let root = args.get(if op == "clone" { 1 } else { 0 }).and_then(|v| v.as_str()).filter(|p| Path::new(p).is_absolute()).unwrap_or("").to_string();
+        if let Some(entry) = rec.finish(&op, root, background, at, started.elapsed().as_millis() as u64, error) {
+            emit(&app, "git:log", json!(entry));
+        }
+        r
     })
     .await
     .map_err(|e| err(e.to_string()))?
@@ -274,6 +289,11 @@ fn app_op(app: &AppHandle, st: &AppState, op: &str, a: Args) -> Res {
     let win = main_window(app);
     match op {
         "getSettings" => Ok(st.settings.get()),
+        "gitLog" => Ok(json!(git::log::recent())),
+        "clearGitLog" => {
+            git::log::clear();
+            Ok(Value::Null)
+        }
         "updateSettings" => Ok(st.settings.update(a.v(0))),
         "addRecent" => Ok(st.settings.add_recent(&a.s(0)?)),
         "removeRecent" => {
@@ -671,38 +691,143 @@ fn menu_event(app: &AppHandle, id: &str, typed: bool) {
                 };
             }
         }
-        _ => emit(app, "menu", json!(id)),
+        // macOS: Window › Burl brings back the window that closing hid.
+        "show-window" => show_main(app),
+        _ => {
+            // A command for a hidden window (macOS keeps Burl running after a close) shows it first.
+            if let Some(w) = main_window(app) {
+                if !w.is_visible().unwrap_or(true) {
+                    show_main(app);
+                }
+            }
+            emit(app, "menu", json!(id))
+        }
     }
 }
 
 // ---------------------------------------------------------------- window
 
-fn save_bounds(w: &WebviewWindow, st: &AppState) {
-    if w.is_fullscreen().unwrap_or(false) || w.is_maximized().unwrap_or(false) || w.is_minimized().unwrap_or(false) {
-        return;
-    }
-    let scale = w.scale_factor().unwrap_or(1.0);
-    if let (Ok(pos), Ok(size)) = (w.outer_position(), w.inner_size()) {
-        let p = pos.to_logical::<f64>(scale);
-        let s = size.to_logical::<f64>(scale);
-        st.settings.update(&json!({ "bounds": { "x": p.x, "y": p.y, "width": s.width, "height": s.height } }));
+/// Brings the main window back: after a close on macOS (which only hides it), from the Dock, or a second launch.
+fn show_main(app: &AppHandle) {
+    match main_window(app) {
+        Some(w) => {
+            let _ = w.unminimize();
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+        None => {
+            let _ = create_window(app);
+        }
     }
 }
 
+/// Remembers where the window is and how big, so it opens the same way next time.
+/// The frame is kept from before a window went full screen (or, on Windows and
+/// Linux, was maximized), and those states are saved beside it.
+fn save_bounds(w: &WebviewWindow, st: &AppState) {
+    if w.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let fullscreen = w.is_fullscreen().unwrap_or(false);
+    // macOS has no lasting "maximized" state: a zoomed window is just a big frame.
+    let maximized = !cfg!(target_os = "macos") && w.is_maximized().unwrap_or(false);
+    let old = st.settings.value("bounds");
+    let mut b = if old.is_object() { old.clone() } else { json!({}) };
+    if (!fullscreen && !maximized) || b.get("width").is_none() {
+        let scale = w.scale_factor().unwrap_or(1.0);
+        let (Ok(pos), Ok(size)) = (w.outer_position(), w.inner_size()) else { return };
+        let p = pos.to_logical::<f64>(scale);
+        let s = size.to_logical::<f64>(scale);
+        b["x"] = json!(p.x.round());
+        b["y"] = json!(p.y.round());
+        b["width"] = json!(s.width.round());
+        b["height"] = json!(s.height.round());
+    }
+    b["fullscreen"] = json!(fullscreen);
+    b["maximized"] = json!(maximized);
+    if b != old {
+        st.settings.update(&json!({ "bounds": b }));
+    }
+}
+
+/// Saves the frame once the window has stopped moving and resizing for a moment
+/// (a live resize sends dozens of events a second).
+fn bounds_saver(app: AppHandle) -> Sender<()> {
+    let (tx, rx) = channel::<()>();
+    std::thread::spawn(move || loop {
+        if rx.recv().is_err() {
+            return;
+        }
+        loop {
+            match rx.recv_timeout(Duration::from_millis(500)) {
+                Ok(()) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+                Err(_) => return,
+            }
+        }
+        if let (Some(w), Some(st)) = (main_window(&app), app.try_state::<AppState>()) {
+            save_bounds(&w, &st);
+        }
+    });
+    tx
+}
+
+/// A screen's usable area (without the menu bar, Dock or taskbar), in logical pixels.
+fn work_area(m: &tauri::Monitor) -> (f64, f64, f64, f64) {
+    let a = m.work_area();
+    let k = m.scale_factor().max(0.5);
+    (a.position.x as f64 / k, a.position.y as f64 / k, a.size.width as f64 / k, a.size.height as f64 / k)
+}
+
+/// Where the window opens, in logical pixels: the saved frame while it is still
+/// on a screen (shrunk to fit if that screen got smaller), otherwise the whole
+/// usable area of the main screen. `None` when no screen can be read.
+fn opening_frame(app: &AppHandle, b: &Value) -> Option<(f64, f64, f64, f64)> {
+    let monitors = app.available_monitors().unwrap_or_default();
+    let saved = (b["x"].as_f64(), b["y"].as_f64(), b["width"].as_f64(), b["height"].as_f64());
+    if let (Some(x), Some(y), Some(w), Some(h)) = saved {
+        // the screen holding the window's title bar
+        let (tx, ty) = (x + w.min(200.0) / 2.0, y + 12.0);
+        for m in &monitors {
+            let (ax, ay, aw, ah) = work_area(m);
+            if tx >= ax && tx < ax + aw && ty >= ay - 40.0 && ty < ay + ah {
+                let w = w.min(aw).max(MIN_W.min(aw));
+                let h = h.min(ah).max(MIN_H.min(ah));
+                let x = x.max(ax).min(ax + aw - w);
+                let y = y.max(ay).min(ay + ah - h);
+                return Some((x, y, w, h));
+            }
+        }
+    }
+    let main = app.primary_monitor().ok().flatten().or_else(|| monitors.into_iter().next())?;
+    Some(work_area(&main))
+}
+
+const MIN_W: f64 = 960.0;
+const MIN_H: f64 = 600.0;
+
 fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let st = app.state::<AppState>();
-    let b = st.settings.value("bounds");
+    // Sizes saved by older builds (without the maximized flag) could be stale: a maximized
+    // window was never saved. Those open like the first time, filling the screen.
+    let saved = st.settings.value("bounds");
+    let first_time = saved["width"].as_f64().is_none() || saved.get("maximized").is_none();
+    let b = if first_time { Value::Null } else { saved };
     let bg = st.settings.value("windowBg").as_str().and_then(parse_hex).unwrap_or(tauri::window::Color(21, 23, 28, 255));
     let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("Burl")
-        .inner_size(b["width"].as_f64().unwrap_or(1440.0).max(960.0), b["height"].as_f64().unwrap_or(900.0).max(600.0))
-        .min_inner_size(960.0, 600.0)
+        .min_inner_size(MIN_W, MIN_H)
         .background_color(bg)
         .visible(false);
-    if let (Some(x), Some(y)) = (b["x"].as_f64(), b["y"].as_f64()) {
-        builder = builder.position(x, y);
-    } else {
-        builder = builder.center();
+    // The first time, macOS gets a window filling the screen; Windows and Linux
+    // maximize it (their frame sits outside the size given here).
+    match opening_frame(app, &b) {
+        Some((x, y, w, h)) if !first_time || cfg!(target_os = "macos") => {
+            builder = builder.inner_size(w, h).position(x, y);
+        }
+        _ => {
+            builder = builder.inner_size(1440.0, 900.0).center();
+        }
     }
     #[cfg(target_os = "macos")]
     {
@@ -721,10 +846,19 @@ fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     if (zoom - 1.0).abs() > 0.01 {
         let _ = w.set_zoom(zoom);
     }
+    if b["maximized"].as_bool() == Some(true) || (first_time && !cfg!(target_os = "macos")) {
+        let _ = w.maximize();
+    }
     let _ = w.show();
+    if b["fullscreen"].as_bool() == Some(true) {
+        let _ = w.set_fullscreen(true);
+    }
     let w2 = w.clone();
     let app2 = app.clone();
     let last_fs = Arc::new(AtomicBool::new(false));
+    let saver = bounds_saver(app.clone());
+    // saved once as it opened, so the next launch has this frame even if nothing moves it
+    let _ = saver.send(());
     w.on_window_event(move |ev| {
         let st = app2.state::<AppState>();
         let state = |w: &WebviewWindow| json!({ "focused": w.is_focused().unwrap_or(true), "fullscreen": w.is_fullscreen().unwrap_or(false) });
@@ -736,7 +870,11 @@ fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
                 emit(&app2, "window:state", state(&w2));
                 platform::hide_traffic_lights(&w2);
             }
+            tauri::WindowEvent::Moved(_) => {
+                let _ = saver.send(());
+            }
             tauri::WindowEvent::Resized(_) => {
+                let _ = saver.send(());
                 let fs = w2.is_fullscreen().unwrap_or(false);
                 if last_fs.swap(fs, Ordering::SeqCst) != fs {
                     emit(&app2, "window:state", state(&w2));
@@ -751,7 +889,23 @@ fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
             tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
                 emit(&app2, "drop:paths", json!(paths.iter().map(|p| p.to_string_lossy().to_string()).collect::<Vec<_>>()));
             }
-            tauri::WindowEvent::CloseRequested { .. } => save_bounds(&w2, &st),
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                save_bounds(&w2, &st);
+                // macOS: closing the window doesn't quit Burl, like any Mac app; the
+                // window is only hidden, so the Dock icon brings it back as it was.
+                #[cfg(target_os = "macos")]
+                {
+                    api.prevent_close();
+                    if w2.is_fullscreen().unwrap_or(false) {
+                        // a hidden full-screen window would leave its empty Space behind
+                        let _ = app2.hide();
+                    } else {
+                        let _ = w2.hide();
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
+                let _ = api;
+            }
             tauri::WindowEvent::Destroyed => {
                 st.watcher.unwatch();
                 st.terms.kill_all();
@@ -773,13 +927,7 @@ pub fn run() {
     let mut builder = tauri::Builder::default();
     // One Burl at a time, except copies with their own data folder (tests, the harness).
     if std::env::var("BURL_DATA_DIR").is_err() {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            if let Some(w) = main_window(app) {
-                let _ = w.unminimize();
-                let _ = w.show();
-                let _ = w.set_focus();
-            }
-        }));
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| show_main(app)));
     }
     let builder = builder
         .plugin(tauri_plugin_dialog::init())
@@ -858,13 +1006,12 @@ pub fn run() {
         .expect("error while building Burl");
     app.run(|handle, event| match event {
         #[cfg(target_os = "macos")]
-        tauri::RunEvent::Reopen { .. } => {
-            if main_window(handle).is_none() {
-                let _ = create_window(handle);
-            }
-        }
+        tauri::RunEvent::Reopen { .. } => show_main(handle),
         tauri::RunEvent::Exit => {
             if let Some(st) = handle.try_state::<AppState>() {
+                if let Some(w) = main_window(handle) {
+                    save_bounds(&w, &st);
+                }
                 st.terms.kill_all();
                 st.avatars.save();
                 if let Some(h) = st.askpass.lock().unwrap().as_ref() {

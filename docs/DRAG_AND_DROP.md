@@ -16,7 +16,7 @@ This comes from reading the versions Burl builds against, not from a real mouse 
 
 **So drags inside the window are pointer-based**: mouse down, move, mouse up, with Burl drawing its own drag image and finding the target itself. Native file drops stay as they are.
 
-The same cause broke three other HTML5 drags. Reordering tabs moved to the same engine on 2026-12-14 (`RepoTabs` in `App.jsx`). Two still use HTML5 and can move later: arranging repositories and groups on Home (`Home.jsx`) and reordering rows in the interactive rebase dialog (`Dialogs.jsx`).
+The same cause broke three other HTML5 drags. Reordering tabs moved to the same engine on 2026-12-14 (`RepoTabs` in `App.jsx`), and so did Repositories (`Home.jsx`: a repository onto Favorites or a group in the side card, along an ordered list, and groups among themselves). One still uses HTML5 and can move later: reordering rows in the interactive rebase dialog (`Dialogs.jsx`).
 
 ## 2. Rules
 

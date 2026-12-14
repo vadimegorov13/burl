@@ -6,15 +6,16 @@ import { setAvatars, takeUnrequested } from '../avatars.js';
 import { computeLayout } from '../lib/graphLayout.js';
 import { buildRefMap } from '../lib/refs.js';
 import { basename, shortHash, laneColor } from '../lib/format.js';
-import { Icon, Resizer, Spinner } from './common.jsx';
+import { Icon, Spinner } from './common.jsx';
 import { Popover, SearchList } from './Dropdown.jsx';
-import RepoChooser from './RepoChooser.jsx';
+import Frame, { sideWidthOf } from './Frame.jsx';
 import TerminalPanel, { useTerminals } from './TerminalPanel.jsx';
 import { stateFor as termState, toggle as toggleTerminal, setOpen as setTerminalOpen, createSession, typeText } from '../terminals.js';
 import { installPointerDrag } from '../lib/pointerDrag.js';
 import { sourceFromKey, targetFromKey, canDrop, dropHint, textFor, shellQuote } from '../lib/refDrop.js';
 import { current } from '../current.js';
 import { setRepoStatus, clearRepoStatus, summarize } from '../status.js';
+import { startJob } from '../jobs.js';
 import Sidebar from './Sidebar.jsx';
 import Graph from './Graph.jsx';
 import WipPanel from './WipPanel.jsx';
@@ -22,7 +23,7 @@ import CommitPanel from './CommitPanel.jsx';
 import { MultiPanel, ComparePanel } from './SelectionPanel.jsx';
 import DiffView from './DiffView.jsx';
 import { FileHistoryView, BlameView, TreeView } from './FileViews.jsx';
-import { keys, revealLabel, terminalLabel } from '../platform.js';
+import { keys } from '../platform.js';
 
 const PAGE = 1500;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -36,23 +37,6 @@ function TbButton({ icon, label, onClick, badge, busy, disabled, title }) {
       </span>
       <span className="tb-label">{label}</span>
     </button>
-  );
-}
-
-function RepoPickerPanel({ root, settings, onOpenPath, onShowRepos, onOpenDialog, close }) {
-  return (
-    <RepoChooser
-      settings={settings}
-      current={root}
-      onPick={(p) => {
-        close();
-        if (p !== root) onOpenPath(p);
-      }}
-      footer={[
-        { label: 'View all repositories', icon: 'list', onClick: () => (close(), onShowRepos()) },
-        { label: 'Open folder…', icon: 'folder', onClick: () => (close(), onOpenDialog()) },
-      ]}
-    />
   );
 }
 
@@ -199,67 +183,28 @@ function useJournal(root) {
   return journalFor(root);
 }
 
-function Toolbar({ root, snap, busy, actions, onCloseTab, settings, updateSettings, onOpenPath, onShowRepos, onOpenDialog, terminalOpen }) {
+function Toolbar({ root, snap, busy, actions, settings, updateSettings, terminalOpen }) {
   const dirty = snap.status.staged.length + snap.status.unstaged.length > 0;
   const journal = useJournal(root);
   const lastUndo = journal[journal.length - 1];
   const [open, setOpen] = useState(null);
-  const repoBtn = useRef(null);
   const branchBtn = useRef(null);
   const close = useCallback(() => setOpen(null), []);
   const toggle = (which, ref) => setOpen((o) => (o && o.which === which ? null : { which, anchor: ref.current.getBoundingClientRect() }));
-  const isFav = (settings.favorites || []).includes(root);
-  // the status bar's branch and repository items open these pickers
+  // the status bar's branch item opens the branch picker
   useEffect(() => bus.on('open-branch-picker', () => branchBtn.current && toggle('branch', branchBtn)), []); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => bus.on('open-repo-picker', () => repoBtn.current && toggle('repo', repoBtn)), []); // eslint-disable-line react-hooks/exhaustive-deps
+  const detailsShown = !settings.panelCollapsed;
 
-  const repoContext = async (e) => {
-    e.preventDefault();
-    const id = await popupMenu([
-      { id: 'finder', label: revealLabel(), icon: 'folder', hint: '⌥⌘F' },
-      { id: 'terminal', label: terminalLabel(), icon: 'terminal', hint: '⌥⌘T' },
-      { id: 'editor', label: 'Open in Editor', icon: 'code', hint: '⇧⌘E' },
-      { id: 'copy', label: 'Copy path', icon: 'copy' },
-      { type: 'separator' },
-      { id: 'remote', label: 'Add remote…', icon: 'cloud' },
-      { type: 'separator' },
-      { id: 'close', label: 'Close tab', hint: '⌘W' },
-    ]);
-    if (id === 'finder') app.reveal(root);
-    if (id === 'terminal') app.openTerminal(root);
-    if (id === 'editor') bus.emit('open-editor');
-    if (id === 'copy') app.copy(root).then(() => ui.toast('Path copied'));
-    if (id === 'remote') actions.addRemote();
-    if (id === 'close') onCloseTab();
-  };
-
+  // The repository's name is on its tab, so the bar starts with the branch.
   return (
     <div className="toolbar">
       <div className="tb-left">
-        <button
-          ref={repoBtn}
-          className={`tb-pick${open && open.which === 'repo' ? ' open' : ''}`}
-          onClick={() => toggle('repo', repoBtn)}
-          onContextMenu={repoContext}
-          title={root}
-        >
-          <span className="tb-pick-value">
-            <Icon name={isFav ? 'star' : 'folder'} size={13} className={isFav ? 'tb-fav' : 'tb-pick-icon'} />
-            {basename(root)} <Icon name="chevronDown" size={11} className="tb-chev" />
-          </span>
-        </button>
-        <Icon name="chevronRight" size={12} className="tb-crumb" />
-        <button ref={branchBtn} className={`tb-pick${open && open.which === 'branch' ? ' open' : ''}`} onClick={() => toggle('branch', branchBtn)}>
+        <button ref={branchBtn} className={`tb-pick${open && open.which === 'branch' ? ' open' : ''}`} onClick={() => toggle('branch', branchBtn)} title="Switch branch">
           <span className="tb-pick-value">
             <Icon name="branch" size={13} className="tb-pick-icon" />
             {snap.branch || (snap.head ? `detached at ${shortHash(snap.head)}` : 'no commits yet')} <Icon name="chevronDown" size={11} className="tb-chev" />
           </span>
         </button>
-        {open && open.which === 'repo' && (
-          <Popover anchor={open.anchor} onClose={close} ignore={repoBtn.current} className="picker-pop" width={320}>
-            <RepoPickerPanel root={root} settings={settings} onOpenPath={onOpenPath} onShowRepos={onShowRepos} onOpenDialog={onOpenDialog} close={close} />
-          </Popover>
-        )}
         {open && open.which === 'branch' && (
           <Popover anchor={open.anchor} onClose={close} ignore={branchBtn.current} className="picker-pop" width={360}>
             <BranchPickerPanel snap={snap} actions={actions} close={close} />
@@ -317,9 +262,24 @@ function Toolbar({ root, snap, busy, actions, onCloseTab, settings, updateSettin
           </span>
           <span className="tb-label">Terminal</span>
         </button>
+        <button
+          className={`tb-btn${detailsShown ? ' pressed' : ''}`}
+          onClick={() => updateSettings({ panelCollapsed: detailsShown })}
+          title={`${detailsShown ? 'Hide' : 'Show'} the details on the right (${keys('⇧⌘J')}). Clicking a commit shows them again.`}
+        >
+          <span className="tb-icon">
+            <Icon name="layoutSidebarRight" size={18} />
+          </span>
+          <span className="tb-label">Details</span>
+        </button>
       </div>
     </div>
   );
+}
+
+// A placeholder with the bar's height, so nothing moves when the repository has loaded.
+function ToolbarGhost() {
+  return <div className="toolbar toolbar-ghost" />;
 }
 
 const OP_LABEL = { merge: 'Merge', rebase: 'Rebase', 'cherry-pick': 'Cherry-pick', revert: 'Revert', am: 'Applying patches' };
@@ -468,22 +428,37 @@ function NoticeBanner({ icon, children, action }) {
   );
 }
 
-export default function RepoView({ root, settings, updateSettings, onCloseTab, onOpenPath, onShowRepos, onOpenDialog, sideTop = null, tabs = null, active = true }) {
-  const [snap, setSnap] = useState(null);
+// What each repository showed last, so switching back to its tab draws it at
+// once (then refreshes) instead of flashing an empty view while git answers.
+const memory = new Map(); // root -> { snap, selection, limit }
+export const forgetRepo = (root) => memory.delete(root);
+
+/** What to select when nothing is: the working changes if there are any, else HEAD. */
+function firstSelection(s) {
+  const wip = s.status.staged.length + s.status.unstaged.length + s.status.conflicted.length > 0 || !!s.state;
+  return wip || !s.head ? { type: 'wip' } : { type: 'commit', hash: s.head };
+}
+
+export default function RepoView({ root, settings, updateSettings, onCloseTab, onOpenPath, sideTop = null, tabs = null }) {
+  const remembered = memory.get(root);
+  const [snap, setSnap] = useState(() => (remembered ? remembered.snap : null));
   const [loadError, setLoadError] = useState(null);
-  const [selection, setSelection] = useState(null);
+  const [selection, setSelection] = useState(() => (remembered ? remembered.selection : null));
   const [diffSpec, setDiffSpec] = useState(null);
   const [busy, setBusyState] = useState(null);
   const [version, setVersion] = useState(0);
-  const [limit, setLimit] = useState(PAGE);
+  const [limit, setLimit] = useState(() => (remembered ? remembered.limit : PAGE));
   const [scrollTarget, setScrollTarget] = useState(null);
   const [view, setView] = useState(null); // file history, blame or a commit's files, over the graph
   const [bisectMessage, setBisectMessage] = useState(null);
   useTerminals();
   const busyRef = useRef(null);
-  const snapRef = useRef(null);
+  const snapRef = useRef(remembered ? remembered.snap : null);
   const seqRef = useRef(0);
-  const limitRef = useRef(PAGE);
+  const limitRef = useRef(remembered ? remembered.limit : PAGE);
+  useEffect(() => {
+    if (snap) memory.set(root, { snap, selection, limit });
+  }, [root, snap, selection, limit]);
   const filter = (settings.graphFilters || {})[root] || null;
   const filterKey = JSON.stringify(filter);
   const filterRef = useRef(filter);
@@ -502,6 +477,7 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
       if (seq !== seqRef.current) return;
       snapRef.current = s;
       setSnap(s);
+      setSelection((sel) => sel || firstSelection(s));
       setLoadError(null);
       setVersion((v) => v + 1);
     } catch (e) {
@@ -539,7 +515,7 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
   const hasWip = !!snap && (snap.status.staged.length + snap.status.unstaged.length + snap.status.conflicted.length > 0 || !!snap.state);
 
   // Pick a sensible selection after each refresh (and drop commits that were rewritten away).
-  const knownRef = useRef(null);
+  const knownRef = useRef(remembered ? new Set(remembered.snap.commits.map((c) => c.hash)) : null);
   useEffect(() => {
     if (!snap) return;
     const known = new Set(snap.commits.map((c) => c.hash));
@@ -700,8 +676,6 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
           case 'new-terminal':
             setTerminalOpen(root, true);
             return createSession(root, null).catch((e) => ui.error('Couldn’t start a terminal', e));
-          case 'toggle-sidebar':
-            return updateSettings({ sidebarCollapsed: !settingsRef.current.sidebarCollapsed });
           case 'toggle-panel':
             return updateSettings({ panelCollapsed: !settingsRef.current.panelCollapsed });
           case 'reflog':
@@ -730,10 +704,12 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
     const tick = async () => {
       const s = snapRef.current;
       if (!s || !s.remotes.length || busyRef.current || document.hidden) return;
+      const job = startJob(`Fetching ${basename(root)}`);
       try {
         await git.fetch(root, { background: true });
         if (!busyRef.current) refresh();
       } catch {}
+      job.done();
     };
     const first = setTimeout(tick, 4000);
     const timer = setInterval(tick, mins * 60e3);
@@ -769,21 +745,45 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
   const getSnap = useCallback(() => snapRef.current, []);
   useRefDrag(repoRef, !!snap, getSnap, actions, root);
 
-  if (!snap) {
-    // While loading (or when it can't be read) the cards and tabs stay where they are.
-    const shell = (content) => (
-      <div className="repo">
-        <div className="repo-main">
-          {!settings.sidebarCollapsed && <div className="card side-card" style={{ width: clamp(settings.sidebarWidth, 170, 520) }}>{sideTop}</div>}
-          <div className="center card main-card">
+  const maxPanel = Math.max(360, (typeof window !== 'undefined' ? window.innerWidth : 1400) - 520);
+  const panelWidth = clamp(settings.panelWidth, 280, maxPanel);
+  const sidebarWidth = sideWidthOf(settings);
+  const panelCollapsed = !!settings.panelCollapsed;
+  // The same cards whether the repository has loaded or not, so nothing jumps when it arrives.
+  const frame = (side, main, detail) => (
+    <div className="repo" ref={repoRef}>
+      <Frame
+        side={
+          <>
+            {sideTop}
+            {side}
+          </>
+        }
+        main={
+          <>
             {tabs}
-            {content}
-          </div>
-        </div>
-      </div>
-    );
+            {main}
+          </>
+        }
+        sideWidth={sidebarWidth}
+        onSideWidth={(w) => updateSettings({ sidebarWidth: w })}
+        detail={{
+          width: panelWidth,
+          min: 280,
+          max: maxPanel,
+          collapsed: panelCollapsed,
+          onWidth: (w) => updateSettings({ panelWidth: w }),
+          onCollapse: (c) => updateSettings({ panelCollapsed: c }),
+          content: detail,
+        }}
+      />
+    </div>
+  );
+
+  if (!snap) {
     if (loadError) {
-      return shell(
+      return frame(
+        null,
         <div className="center-message">
           <Icon name="alert" size={28} />
           <h2>Couldn’t open {basename(root)}</h2>
@@ -794,21 +794,22 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
             <button className="btn primary" onClick={onCloseTab}>Close tab</button>
           </div>
         </div>,
+        null,
       );
     }
-    return shell(
-      <div className="center-message">
-        <Spinner size={22} />
-      </div>,
+    return frame(
+      null,
+      <>
+        <ToolbarGhost />
+        <div className="center-message loading-soft">
+          <Spinner size={22} />
+        </div>
+      </>,
+      null,
     );
   }
 
   const terminalOpen = termState(root).open;
-  const maxPanel = Math.max(360, (typeof window !== 'undefined' ? window.innerWidth : 1400) - 520);
-  const panelWidth = clamp(settings.panelWidth, 280, maxPanel);
-  const sidebarWidth = clamp(settings.sidebarWidth, 170, 520);
-  const sidebarCollapsed = !!settings.sidebarCollapsed;
-  const panelCollapsed = !!settings.panelCollapsed;
   const colorOf = (hash) => {
     const i = layout.index.get(hash);
     return i == null ? null : laneColor(layout.rows[i].color);
@@ -820,12 +821,8 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
       snap={snap}
       busy={busy}
       actions={actions}
-      onCloseTab={onCloseTab}
       settings={settings}
       updateSettings={updateSettings}
-      onOpenPath={onOpenPath}
-      onShowRepos={onShowRepos}
-      onOpenDialog={onOpenDialog}
       terminalOpen={terminalOpen}
     />
   );
@@ -854,30 +851,14 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
     </>
   );
 
-  return (
-    <div className="repo" ref={repoRef}>
-      <div className="repo-main">
-        {!sidebarCollapsed && (
-          <div className="card side-card" style={{ width: sidebarWidth }}>
-            {sideTop}
-            <Sidebar width={sidebarWidth} snap={snap} actions={actions} selection={selection} onSelectCommit={selectCommit} colorOf={colorOf} />
-          </div>
-        )}
-        <Resizer
-          side="left"
-          width={sidebarWidth}
-          min={170}
-          max={520}
-          collapsed={sidebarCollapsed}
-          onChange={(w) => updateSettings({ sidebarWidth: w })}
-          onCollapse={(c) => updateSettings({ sidebarCollapsed: c })}
-        />
-        <div className="center card main-card">
-          {tabs}
-          {toolbar}
-          {banners}
+  return frame(
+    <Sidebar width={sidebarWidth} snap={snap} actions={actions} selection={selection} onSelectCommit={selectCommit} colorOf={colorOf} />,
+    <>
+      {toolbar}
+      {banners}
           <div className="center-main">
           <Graph
+            scrollKey={root}
             snap={snap}
             layout={layout}
             refMap={refMap}
@@ -936,21 +917,11 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
           {terminalOpen && (
             <TerminalPanel root={root} height={clamp(settings.terminalHeight || 260, 110, 2000)} setHeight={(h) => updateSettings({ terminalHeight: h })} />
           )}
-        </div>
-        <Resizer
-          side="right"
-          width={panelWidth}
-          min={280}
-          max={maxPanel}
-          collapsed={panelCollapsed}
-          onChange={(w) => updateSettings({ panelWidth: w })}
-          onCollapse={(c) => updateSettings({ panelCollapsed: c })}
-        />
-        {!panelCollapsed && (
-          <div className="panel card detail-card" style={{ width: panelWidth }}>
-            <button className="panel-fold" title={`Hide details (${keys('⇧⌘J')}) · click any commit to bring it back`} onClick={() => updateSettings({ panelCollapsed: true })}>
-              <Icon name="chevronRight" size={13} />
-            </button>
+    </>,
+    <>
+      <button className="panel-fold" title={`Hide details (${keys('⇧⌘J')}) · click any commit to bring them back`} onClick={() => updateSettings({ panelCollapsed: true })}>
+        <Icon name="chevronRight" size={13} />
+      </button>
             {selection?.type === 'wip' && (
               <WipPanel
                 root={root}
@@ -994,9 +965,6 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
                 }}
               />
             )}
-          </div>
-        )}
-      </div>
-    </div>
+    </>,
   );
 }

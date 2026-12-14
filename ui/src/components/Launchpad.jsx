@@ -2,18 +2,23 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { git, app, on, popupMenu } from '../api.js';
 import { ui } from '../ui.js';
 import { basename } from '../lib/format.js';
-import { Icon, Spinner } from './common.jsx';
-import { Popover, SearchList, Select } from './Dropdown.jsx';
+import { Icon } from './common.jsx';
+import { Popover, SearchList } from './Dropdown.jsx';
 import { HostIcon } from './Accounts.jsx';
-import { hostLabel, kindInfo, forAccount, remoteKey, itemKey } from '../lib/accounts.js';
+import Frame, { SideTitle, SideSection } from './Frame.jsx';
+import { hostLabel, forAccount, remoteKey, itemKey } from '../lib/accounts.js';
 
+// Radar's lists, in the side card; the main card shows the chosen one.
 const TABS = [
-  { id: 'prs', label: 'My pull requests' },
-  { id: 'issues', label: 'My issues' },
-  { id: 'wips', label: 'WIPs' },
-  { id: 'all', label: 'All' },
-  { id: 'snoozed', label: 'Snoozed' },
+  { id: 'prs', label: 'My pull requests', icon: 'pullRequest', about: 'Pull requests you opened, were asked to review or are assigned to.' },
+  { id: 'issues', label: 'My issues', icon: 'issue', about: 'Issues you opened or are assigned to.' },
+  { id: 'wips', label: 'WIPs', icon: 'edit', about: 'Repositories on this computer with changes that aren’t committed yet.' },
+  { id: 'all', label: 'All', icon: 'list', about: 'Everything waiting on you, across all your repositories.' },
+  { id: 'snoozed', label: 'Snoozed', icon: 'clock', about: 'What you put off. Each item comes back when its snooze ends.' },
 ];
+
+// The last uncommitted-work summaries, so Radar's counts are there at once when you come back.
+const summaryCache = { list: [] };
 
 function ago(iso) {
   if (!iso) return '';
@@ -45,13 +50,13 @@ function StatusBadge({ item }) {
   );
 }
 
-export default function Launchpad({ settings, update, accounts, onOpenPath, onSignIn, lp: lpState = {}, onRefresh = () => {} }) {
+export default function Launchpad({ settings, update, accounts, onOpenPath, onSignIn, lp: lpState = {}, onRefresh = () => {}, sideTop, tabs, sideWidth, onSideWidth }) {
   const [tab, setTab] = useState(settings.launchpadTab || 'prs');
   const data = lpState.data || null;
   const error = lpState.error || null;
   const [wipLoading, setWipLoading] = useState(false);
   const loading = !!lpState.loading || wipLoading;
-  const [summaries, setSummaries] = useState([]);
+  const [summaries, setSummariesState] = useState(() => summaryCache.list);
   const [q, setQ] = useState('');
   const [repo, setRepo] = useState(null);
   const [repoAnchor, setRepoAnchor] = useState(null);
@@ -68,6 +73,11 @@ export default function Launchpad({ settings, update, accounts, onOpenPath, onSi
     ],
     [settings.tabs, settings.favorites, settings.recent, settings.library],
   );
+
+  const setSummaries = useCallback((list) => {
+    summaryCache.list = list;
+    setSummariesState(list);
+  }, []);
 
   // Pull requests and issues are loaded (and kept fresh) by the app so the rail badge works;
   // here we refresh it on open and load uncommitted-work summaries.
@@ -201,46 +211,86 @@ export default function Launchpad({ settings, update, accounts, onOpenPath, onSi
 
   const repoOptions = [...new Set(everything.map((i) => i.repo).filter(Boolean))].sort();
   const needsLogin = !signedIn && (tab === 'prs' || tab === 'issues');
+  const current = TABS.find((t) => t.id === tab) || TABS[0];
+  const pick = (id) => {
+    setTab(id);
+    update({ launchpadTab: id });
+  };
+  const updated = data
+    ? (() => {
+        const t = ago(new Date(data.fetchedAt).toISOString());
+        return t === 'just now' ? `Updated ${t}` : `Updated ${t} ago`;
+      })()
+    : null;
 
-  return (
-    <div className="launchpad">
-      <div className="lp-inner">
-        <div className="lp-head">
-          <Icon name="radar" size={26} />
-          <h1>Radar</h1>
-          <span className="lp-sub">Everything waiting on you, across all your repositories</span>
-          <span className="ph-spacer" />
-          {data && (
-            <span className="lp-updated">
-              updated {(() => {
-                const t = ago(new Date(data.fetchedAt).toISOString());
-                return t === 'just now' ? t : `${t} ago`;
-              })()}
-            </span>
-          )}
-          <button className="icon-btn" title="Refresh" onClick={load} disabled={loading}>
-            {loading ? <Spinner size={14} /> : <Icon name="refresh" size={15} />}
-          </button>
-        </div>
-        <div className="lp-tabs">
+  const side = (
+    <>
+      {sideTop}
+      <SideTitle title="Radar" busy={loading} actions={[{ label: 'Refresh', icon: 'refresh', onClick: load }]} />
+      <div className="side-scroll">
+        <SideSection id="radar:lists" title="Waiting on you">
           {TABS.map((t) => (
-            <button
+            <div
               key={t.id}
-              className={`lp-tab${tab === t.id ? ' on' : ''}`}
-              onClick={() => {
-                setTab(t.id);
-                update({ launchpadTab: t.id });
-              }}
+              className={`hm-coll${tab === t.id ? ' on' : ''}${t.id === 'snoozed' ? ' apart' : ''}`}
+              onClick={() => pick(t.id)}
+              title={t.about}
             >
-              {t.label}
-              <span className="lp-count">{pools[t.id].length}</span>
-            </button>
+              <Icon name={t.icon} size={14} className="hm-coll-icon" />
+              <span className="hm-coll-name">{t.label}</span>
+              <span className="hm-coll-count">{pools[t.id].length}</span>
+            </div>
           ))}
-        </div>
-        <div className="lp-filters">
-          <div className="home-search">
-            <Icon name="search" size={15} />
-            <input value={q} placeholder="Search" spellCheck={false} onChange={(e) => setQ(e.target.value)} />
+        </SideSection>
+        {several && (
+          <SideSection id="radar:accounts" title="Accounts" count={accountList.length}>
+            <div className={`hm-coll${!accountId ? ' on' : ''}`} onClick={() => update({ launchpadAccount: null })}>
+              <Icon name="user" size={14} className="hm-coll-icon" />
+              <span className="hm-coll-name">All accounts</span>
+            </div>
+            {accountList.map((a) => (
+              <div
+                key={a.id}
+                className={`hm-coll${accountId === a.id ? ' on' : ''}`}
+                onClick={() => update({ launchpadAccount: a.id })}
+                title={`${a.login} on ${a.site || a.host}`}
+              >
+                {a.avatarUrl ? <img className="hm-coll-avatar" src={a.avatarUrl} alt="" /> : <HostIcon kind={a.kind} size={14} />}
+                <span className="hm-coll-name">{a.login}</span>
+                <span className="hm-coll-count">{a.site || a.host}</span>
+              </div>
+            ))}
+          </SideSection>
+        )}
+      </div>
+    </>
+  );
+
+  const main = (
+    <>
+      {tabs}
+      <section className="hm-main launchpad">
+        <header className="hm-head">
+          <div className="hm-title">
+            <Icon name={current.icon} size={18} className="hm-title-icon" />
+            <h1>{current.label}</h1>
+            <span className="ph-spacer" />
+            {(loading || updated) && <span className="lp-updated">{loading ? 'Updating…' : updated}</span>}
+            <button className="icon-btn" title="Refresh" onClick={load} disabled={loading}>
+              <Icon name="refresh" size={15} />
+            </button>
+          </div>
+          <div className="hm-summary">{current.about}</div>
+        </header>
+        <div className="hm-tools">
+          <div className="home-search hm-search">
+            <Icon name="search" size={14} />
+            <input value={q} placeholder={`Search ${current.label.toLowerCase()}`} spellCheck={false} onChange={(e) => setQ(e.target.value)} />
+            {q && (
+              <button className="icon-btn" onClick={() => setQ('')}>
+                <Icon name="x" size={12} />
+              </button>
+            )}
           </div>
           <button ref={repoBtn} className="lp-repo-btn" onClick={() => setRepoAnchor(repoAnchor ? null : repoBtn.current.getBoundingClientRect())}>
             <Icon name="folder" size={14} />
@@ -262,19 +312,9 @@ export default function Launchpad({ settings, update, accounts, onOpenPath, onSi
               />
             </Popover>
           )}
-          {several && (
-            <Select
-              value={accountId || '__all'}
-              width={240}
-              onChange={(v) => update({ launchpadAccount: v === '__all' ? null : v })}
-              options={[
-                { value: '__all', label: 'All accounts', icon: 'user' },
-                ...accountList.map((a) => ({ value: a.id, label: `${a.login} · ${a.site}`, img: a.avatarUrl || undefined, icon: a.avatarUrl ? undefined : kindInfo(a.kind).icon })),
-              ]}
-            />
-          )}
         </div>
 
+        <div className="hm-list lp-list">
         {needsLogin ? (
           <div className="lp-empty">
             <Icon name="user" size={30} />
@@ -425,7 +465,10 @@ export default function Launchpad({ settings, update, accounts, onOpenPath, onSi
             })}
           </div>
         )}
-      </div>
-    </div>
+        </div>
+      </section>
+    </>
   );
+
+  return <Frame side={side} main={main} sideWidth={sideWidth} onSideWidth={onSideWidth} />;
 }

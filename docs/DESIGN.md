@@ -6,21 +6,35 @@ Burl looks like a current code editor (VS Code's "Modern" themes): a calm window
 
 ```
 ┌ title bar ─────────────────────────────────────────────────────────┐
-│ ● ● ●  ← →        [ 🔍 lumen — main                    ⌘P ]   ▣ ▭ ▣ │ 👤 ⚙ │
+│ ● ● ●  ← →        [ 🔍 lumen — main                    ⌘P ]   👤 ⚙ │
 ├────────────┬───────────────────────────────────────┬───────────────┤
 │ ☰ ◎ ⑂      │ lumen ×  +                             │ details card  │
-│ side card  │ ★ lumen › ⑂ main            ↶ ↓ ↑ ⑂ ⤓ │               │
-│            │ main card: graph, home, Radar          │               │
+│ Branches   │ ⑂ main ∨        ↶ ↓ ↑ ⑂ ⤓ │ ⤓ ⌘ >_ ▣   │               │
+│ side card  │ main card: graph, Repositories, Radar │               │
 └────────────┴───────────────────────────────────────┴───────────────┘
  ⑂ main  ⟳ 2↓  ✎ 3 changes                       Terminal  Sign in  ♡ Burl
 ```
 
 - **One background** (`--bg-deep`) for the window, the title bar and the status bar. Everything you work in sits on it as a **card**: 1px `--border`, 8px corners, 6px apart. The gaps are the resize handles.
-- **Title bar**: the window buttons (macOS; Windows and Linux keep their own frame), Back and Forward through the places you've been (⌘[ ⌘], Alt+← → elsewhere), the **command centre** in the middle (it opens the palette, ⌘P / Ctrl+P, and shows the repository and branch), then the layout toggles (side bar, terminal, details), your account and Settings.
-- **Side card**: a strip of view tabs on top (Repositories, Radar, Graph; ⌥⌘1–3), the view's title with its actions on hover, then the view's list. Section headers are title case and bold, with a chevron, like "Open Editors".
-- **Main card**: the repository tabs on top (the active tab has a 1px accent line and joins the card), then a slim bar: the repository and branch as a breadcrumb on the left, actions as quiet icon buttons on the right. Labels show only when there's room.
-- **Details card**: the commit, the changes or the commit box.
-- **Status bar**: the branch (opens the branch picker), sync (pull, push or fetch, whichever applies), a merge or rebase in progress, conflicts and changes (each goes to the changes), then the terminal, your account and Burl's version (Sponsor).
+- **The same cards in every view.** `ui/src/components/Frame.jsx` draws the side card, the main card and (in a repository) the details card, so the gaps and widths never change when you move between Repositories, Radar and a repository. The side card's width is shared by all three.
+- **Title bar**: the window buttons (macOS; Windows and Linux keep their own frame), Back and Forward through the places you've been (⌘[ ⌘], Alt+← → elsewhere), the **command centre** in the middle (it opens the palette, ⌘P / Ctrl+P, and shows the repository and branch), then your account and Settings. Nothing in it applies to one view only.
+- **Side card**: a strip of view tabs on top (Repositories, Radar, Graph; ⌥⌘1–3), the view's title with its actions on hover, then the view's own lists. Section headers are title case and bold, with a chevron, like "Open Editors". It is always there: it can be resized but not hidden.
+  - Repositories: Add repositories, then **Library** (All repositories, Open tabs, Favorites, Recently opened) and **Groups**. Drag a repository from the list onto Favorites or a group to add it.
+  - Radar: **Waiting on you** (My pull requests, My issues, WIPs, All, then Snoozed) and, with several accounts, **Accounts**.
+  - A repository: **Branches**: local, remote, tags, stashes, worktrees.
+- **Main card**: the repository tabs on top, edge to edge with no gaps. The active tab has a 1px accent line on top and no line under it, so it runs into the bar below; choosing a tab scrolls it wholly into view, clear of the strip's arrows. Then
+  - in a repository, a slim bar: the branch on the left (the repository's name is on its tab, so it isn't repeated), actions as quiet icon buttons on the right, ending with the **Terminal** and **Details** toggles. Labels show only when there's room.
+  - in Repositories and Radar, the chosen list's title and summary, a row with search and filters, then the list. These pages have no second side bar of their own.
+- **Details card**: the commit, the changes or the commit box. Hide it with Details in the repository's bar, ⇧⌘J, or a double-click on the gap; clicking a commit brings it back.
+- **Status bar**: on the left the branch (opens the branch picker), sync (pull, push or fetch, whichever applies), a merge or rebase in progress, conflicts and changes (each goes to the changes); then work running in the background (auto-fetch, Fetch all and Pull all, Radar refreshing) with a spinner; then the **last thing git did** (in a repository, its own last action; elsewhere, the last anywhere), as the command line with ✓, ⚠ or ✕. On the right: an update when one is found, the terminal, your account and Burl's version (Sponsor).
+- **Git output** (the last action in the status bar, View › Git Output ⇧⌘U, or the palette) lists what Burl asked git to do, newest first: each action's commands exactly as run, how long they took, their exit codes and what git printed, with Copy. Reading the repository isn't listed, background work is marked, and passwords in URLs are hidden. It lives in memory (`src-tauri/src/git/log.rs`, the last 200 actions) and opens above the status bar, growing upwards.
+- **Updates**: the daily check puts "Update to x.y.z" in the status bar instead of a dialog; clicking it (or Check for Updates…) shows what's new with Install and Relaunch.
+
+## Moving around
+
+- **Switching repositories never shows an empty view.** Each repository's last graph and selection are kept (`memory` in `RepoView.jsx`), so its tab draws at once and refreshes behind; the graph keeps its scroll position. A repository opened for the first time keeps every card in place and only the main card waits, with a spinner that appears after a moment.
+- **Long lists draw what's in view.** The changes list in the details card draws only the visible rows when there are more than 150 files.
+- **The window** opens where you left it, at the same size (saved as you move or resize it). The very first time it fills the screen (maximized on Windows and Linux). On macOS, closing the window keeps Burl running, like any Mac app: the Dock icon, Window › Burl or opening Burl again brings it back as it was. ⌘Q quits.
 
 ## Colour
 

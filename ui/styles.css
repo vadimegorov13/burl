@@ -4158,41 +4158,6 @@ body:not(.resizing):not(.resizing-v):not(.ref-dragging) .resizer:hover::after,
   background: var(--bg);
 }
 
-.hm-side {
-  width: 250px;
-  flex: none;
-  padding: 16px 10px 16px;
-  overflow-y: auto;
-  border-right: 1px solid var(--border);
-  background: var(--bg-elev);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.hm-add {
-  height: 34px;
-  margin: 0 4px 12px;
-  justify-content: center;
-}
-
-.hm-side-label {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px 10px 6px;
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--text-faint);
-}
-
-.hm-side-label .icon-btn {
-  width: 20px;
-  height: 20px;
-}
-
 .hm-coll {
   position: relative;
   display: flex;
@@ -6810,6 +6775,14 @@ body {
   display: flex;
 }
 
+/* Frame.jsx: side card, gap, main card, gap, details card, the same in every view */
+.frame {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+}
+
 .workbench .view-pane > .repo,
 .workbench .view-pane {
   flex: 1;
@@ -6979,7 +6952,7 @@ body:not(.resizing):not(.resizing-v):not(.ref-dragging) .workbench .resizer:hove
   color: var(--text);
 }
 
-.side-title > span {
+.side-title-text {
   flex: 1;
   min-width: 0;
   white-space: nowrap;
@@ -6997,6 +6970,15 @@ body:not(.resizing):not(.resizing-v):not(.ref-dragging) .workbench .resizer:hove
 .side-card:hover .side-title-actions,
 .side-title-actions:focus-within {
   opacity: 1;
+}
+
+/* a spinner where the actions are, round and always shown while the view loads */
+.side-title-busy {
+  flex: none;
+  width: 24px;
+  height: 22px;
+  display: grid;
+  place-items: center;
 }
 
 .side-title-actions .icon-btn {
@@ -7032,74 +7014,6 @@ body:not(.resizing):not(.resizing-v):not(.ref-dragging) .workbench .resizer:hove
   background: var(--bg-input);
 }
 
-/* repositories and Radar: what's open, favorites, recent */
-.quick {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  padding-bottom: 12px;
-}
-
-.quick-row {
-  height: 24px;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 0 6px 0 26px;
-  color: var(--text);
-  cursor: pointer;
-}
-
-.quick-row:hover {
-  background: var(--bg-hover);
-}
-
-.quick-row.on {
-  background: var(--bg-active);
-}
-
-.quick-icon {
-  color: var(--text-faint);
-  flex: none;
-}
-
-.quick-row .tab-fav,
-.quick-row .icon[data-name='star'] {
-  color: var(--warn);
-}
-
-.quick-name {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
-}
-
-.quick-dir {
-  flex: 1;
-  min-width: 0;
-  font-size: 12px;
-  color: var(--text-faint);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.quick-close {
-  width: 20px;
-  height: 20px;
-  opacity: 0;
-}
-
-.quick-row:hover .quick-close {
-  opacity: 1;
-}
-
-.quick-empty {
-  padding: 8px 14px;
-  color: var(--text-faint);
-}
-
 /* ---------------------------------------------------------------- main card: tabs and the breadcrumb bar */
 
 .rtabs {
@@ -7107,8 +7021,26 @@ body:not(.resizing):not(.resizing-v):not(.ref-dragging) .workbench .resizer:hove
   height: 35px;
   display: flex;
   align-items: stretch;
+  position: relative;
   background: color-mix(in srgb, var(--overlay) 1.5%, var(--bg));
-  border-bottom: 1px solid var(--border);
+}
+
+/* The line under the strip is drawn behind the tabs, so the active tab covers it
+   and joins the bar below, while the other tabs (transparent) show it. */
+.rtabs::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  background: var(--border);
+  pointer-events: none;
+}
+
+.rtabs .tabs-wrap {
+  position: relative;
+  z-index: 1;
 }
 
 .rtabs .tabs-wrap {
@@ -7128,6 +7060,7 @@ body:not(.resizing):not(.resizing-v):not(.ref-dragging) .workbench .resizer:hove
   height: auto;
   min-width: 96px;
   max-width: 210px;
+  margin: 0;
   padding: 0 6px 0 12px;
   gap: 6px;
   border: 0;
@@ -7149,7 +7082,6 @@ body:not(.resizing):not(.resizing-v):not(.ref-dragging) .workbench .resizer:hove
 .rtabs .tab.active {
   background: var(--bg);
   color: var(--text);
-  margin-bottom: -1px;
 }
 
 .rtabs .tab.active::before {
@@ -7364,6 +7296,39 @@ body:not(.resizing):not(.resizing-v):not(.ref-dragging) .workbench .resizer:hove
 
 .sb-it .icon.spin {
   animation: spin 1s linear infinite;
+}
+
+.sb-it.faint {
+  color: var(--text-faint);
+}
+
+.sb-it.faint:hover {
+  color: var(--text);
+}
+
+.sb-it.accent {
+  color: var(--accent);
+}
+
+.sb-it.faint .icon {
+  color: var(--add);
+}
+
+.sb-git {
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.sb-git-cmd {
+  min-width: 0;
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font: 11.5px var(--mono);
+}
+
+.sb-jobs {
+  flex: none;
 }
 
 /* ---------------------------------------------------------------- menus, popovers, dialogs, buttons */
@@ -7730,5 +7695,414 @@ body:not(.resizing):not(.resizing-v):not(.ref-dragging) .workbench .resizer:hove
 }
 
 .lp-acct {
+  color: var(--text-faint);
+}
+
+/* ================================================================ side cards of Repositories and Radar (2026-12-14)
+   One side bar per view: what used to be a second pane inside the page (the
+   collections and groups, Radar's lists) is the side card itself. */
+
+.side-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: 14px;
+}
+
+.side-sec + .side-sec {
+  margin-top: 6px;
+}
+
+.side-sec-action {
+  width: 20px;
+  height: 20px;
+  opacity: 0;
+}
+
+.side-card:hover .side-sec-action,
+.side-sec-action:focus-visible {
+  opacity: 1;
+}
+
+.hs-add {
+  padding: 2px 10px 10px;
+}
+
+.side-card .hm-add {
+  width: 100%;
+  height: 30px;
+  margin: 0;
+  gap: 6px;
+  justify-content: center;
+}
+
+.side-card .hm-coll {
+  height: 26px;
+  gap: 8px;
+  padding: 0 10px 0 25px;
+  border-radius: 0;
+  color: var(--text);
+}
+
+.side-card .hm-coll:hover {
+  background: var(--bg-hover);
+}
+
+.side-card .hm-coll.on {
+  background: var(--bg-active);
+}
+
+.side-card .hm-coll.group.on {
+  background: color-mix(in srgb, var(--group) 16%, var(--bg-active));
+}
+
+.side-card .hm-coll.apart {
+  margin-top: 5px;
+}
+
+.side-card .hm-coll-name {
+  font-weight: 400;
+}
+
+.side-card .hm-coll-icon {
+  flex: none;
+}
+
+.side-card .hm-coll .hm-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  margin: 0 2px;
+}
+
+.side-card .hm-coll-count {
+  font-size: 12px;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hm-coll-avatar {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.side-card .hm-newgroup {
+  height: 26px;
+  gap: 8px;
+  margin: 0;
+  padding: 0 10px 0 25px;
+  border-radius: 0;
+  width: 100%;
+  font-size: 13px;
+}
+
+.side-card .hm-newgroup:hover {
+  background: var(--bg-hover);
+}
+
+.side-card .hm-newgroup.empty {
+  width: auto;
+  height: auto;
+  margin: 4px 10px 0 12px;
+  padding: 9px 10px;
+  border-radius: var(--radius);
+}
+
+.side-card .hm-insert {
+  left: 0;
+  right: 0;
+}
+
+/* dragging repositories and groups (pointer-based, lib/pointerDrag.js) */
+body.repo-dragging,
+body.repo-dragging * {
+  cursor: grabbing !important;
+}
+
+.hm-coll.drop-here {
+  background: color-mix(in srgb, var(--group, var(--accent)) 25%, transparent) !important;
+  box-shadow: inset 0 0 0 1px var(--group, var(--accent));
+}
+
+.hm-row.drag-source,
+.hm-coll.drag-source {
+  opacity: 0.45;
+}
+
+body.repo-dragging .hm-row:hover:not(.drag-source),
+body.repo-dragging .hm-coll:hover:not(.drop-here):not(.on) {
+  background: none;
+}
+
+/* the main card of Repositories and Radar: the chosen list's title, its tools, then the list */
+.main-card > .hm-main {
+  flex: 1;
+  min-height: 0;
+  background: var(--bg);
+}
+
+.hm-main.launchpad {
+  overflow: hidden;
+}
+
+.hm-tools .lp-repo-btn {
+  height: 34px;
+  border-radius: 8px;
+}
+
+.lp-list {
+  padding: 0 28px 40px;
+}
+
+/* a repository loading: the bar keeps its place, and the spinner waits a moment
+   so a quick load shows none */
+.toolbar-ghost {
+  flex: none;
+}
+
+.loading-soft .spinner {
+  animation: spin 0.8s linear infinite, fade-in 0.2s 0.25s both;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* ---------------------------------------------------------------- Git output (from the status bar) */
+
+.gitout-pop {
+  width: 640px;
+  max-width: calc(100vw - 16px);
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+}
+
+.gitout-head {
+  flex: none;
+  height: 38px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-dim);
+}
+
+.gitout-title {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.gitout-scope {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-dim);
+  margin-right: 4px;
+}
+
+.gitout-scope .toggle {
+  transform: scale(0.85);
+}
+
+.gitout-jobs {
+  flex: none;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.gitout-job {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.gitout-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px;
+}
+
+.gitout-empty {
+  padding: 22px 16px;
+  color: var(--text-faint);
+  font-size: 12.5px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.gitout-row + .gitout-row {
+  margin-top: 1px;
+}
+
+.gitout-sum {
+  width: 100%;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 8px 0 4px;
+  border-radius: 5px;
+  color: var(--text);
+  text-align: left;
+}
+
+.gitout-sum:hover,
+.gitout-row.open .gitout-sum {
+  background: var(--bg-hover);
+}
+
+.gitout-chev {
+  flex: none;
+  color: var(--text-faint);
+  transition: transform 0.12s;
+}
+
+.gitout-row.open .gitout-chev {
+  transform: rotate(90deg);
+}
+
+.gitout-icon {
+  flex: none;
+}
+
+.gitout-row.ok .gitout-icon {
+  color: var(--add);
+}
+
+.gitout-row.warn .gitout-icon {
+  color: var(--warn);
+}
+
+.gitout-row.danger .gitout-icon {
+  color: var(--danger);
+}
+
+.gitout-cmd {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 12px var(--mono);
+}
+
+.gitout-tag {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-faint);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  padding: 0 5px;
+}
+
+.gitout-meta {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+.gitout-body {
+  margin: 2px 4px 8px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gitout-error {
+  color: var(--danger-text, var(--danger));
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.gitout-cline {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font: 11.5px var(--mono);
+  color: var(--text);
+}
+
+.gitout-cline code {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.gitout-prompt {
+  color: var(--text-faint);
+}
+
+.gitout-cmeta {
+  flex: none;
+  display: flex;
+  gap: 6px;
+  font: 11px var(--font);
+  color: var(--text-faint);
+}
+
+.gitout-code {
+  color: var(--warn);
+}
+
+.gitout-out {
+  margin: 4px 0 0;
+  padding: 8px 10px;
+  max-height: 240px;
+  overflow: auto;
+  background: var(--term-bg, var(--bg-deep));
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font: 11.5px/1.45 var(--mono);
+  color: var(--text-dim);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.gitout-quiet {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--text-faint);
+}
+
+.gitout-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--text-faint);
+}
+
+.gitout-actions > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gitout-foot {
+  flex: none;
+  padding: 7px 12px;
+  border-top: 1px solid var(--border);
+  font-size: 11.5px;
   color: var(--text-faint);
 }

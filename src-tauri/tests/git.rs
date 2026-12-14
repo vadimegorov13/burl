@@ -914,3 +914,32 @@ fn scan_finds_repos_by_depth() {
     let cancelled = scan(r, &ScanOpts { max_depth: 9, skip_hidden: true, nested: false }, &|| true, &|_| {});
     assert_eq!(cancelled["cancelled"], true);
 }
+
+#[test]
+fn git_output_records_what_an_action_ran() {
+    use burl_lib::git::log;
+    let t = tmp();
+    let root = make_repo(&t.0, "logged");
+    write_file(&root, "a.txt", "one\n");
+    // reading isn't recorded
+    snap(&root);
+    let rec = log::begin();
+    write::stage(&root, &["a.txt".to_string()]).unwrap();
+    write::commit(&root, "first", &json!({})).unwrap();
+    let e = rec.finish("commit", root.to_string_lossy().to_string(), false, log::now_ms(), 5, None).expect("kept");
+    let subs: Vec<&str> = e.commands.iter().filter_map(|c| c.args.iter().find(|a| !a.starts_with('-')).map(|s| s.as_str())).collect();
+    assert!(subs.contains(&"add") && subs.contains(&"commit"), "ran: {subs:?}");
+    let commit = e.commands.iter().find(|c| c.args.iter().any(|a| a == "commit")).unwrap();
+    assert_eq!(commit.code, 0);
+    assert!(commit.output.contains("first"), "what git printed: {}", commit.output);
+    // after it finished, nothing more is recorded into it
+    let before = log::recent().len();
+    snap(&root);
+    assert_eq!(log::recent().len(), before);
+    // a failure keeps its exit code and message
+    let rec = log::begin();
+    let err = write::checkout(&root, "no-such-branch").unwrap_err();
+    let e = rec.finish("checkout", root.to_string_lossy().to_string(), false, log::now_ms(), 1, Some(err.message.clone())).expect("kept");
+    assert!(!e.ok);
+    assert!(e.commands.iter().any(|c| c.code != 0 && !c.output.is_empty()), "{:?}", e.commands);
+}

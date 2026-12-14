@@ -103,10 +103,10 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&item(app, "show-wip", "Show Working Changes", Some("CmdOrCtrl+Shift+W"))?)
         .item(&item(app, "jump-head", "Jump to HEAD", Some("CmdOrCtrl+Shift+H"))?)
         .item(&item(app, "reflog", "Undo History (Reflog)…", Some("CmdOrCtrl+Shift+Y"))?)
-        .item(&item(app, "toggle-sidebar", "Toggle Sidebar", Some("CmdOrCtrl+J"))?)
-        .item(&item(app, "toggle-panel", "Toggle Details Panel", Some("CmdOrCtrl+Shift+J"))?)
+        .item(&item(app, "toggle-panel", "Show or Hide Details", Some("CmdOrCtrl+Shift+J"))?)
         .item(&item(app, "toggle-terminal", "Toggle Terminal", Some("Ctrl+`"))?)
         .item(&item(app, "new-terminal", "New Terminal", Some("Ctrl+Shift+`"))?)
+        .item(&item(app, "git-output", "Git Output", Some("CmdOrCtrl+Shift+U"))?)
         .separator()
         .item(&item(app, "zoom-reset", "Actual Size", Some("CmdOrCtrl+0"))?)
         .item(&item(app, "zoom-in", "Zoom In", Some("CmdOrCtrl+="))?)
@@ -147,7 +147,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     }
     let go = go.build()?;
     let window = if mac {
-        SubmenuBuilder::new(app, "Window").minimize().maximize().separator().close_window().build()?
+        SubmenuBuilder::new(app, "Window").minimize().maximize().separator().close_window().separator().item(&item(app, "show-window", "Burl", None)?).build()?
     } else {
         SubmenuBuilder::new(app, "Window").item(&item(app, "minimize", "Minimize", None)?).item(&item(app, "maximize", "Maximize", None)?).build()?
     };

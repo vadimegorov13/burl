@@ -162,9 +162,9 @@ async function run() {
   check('dragging a sidebar row starts a drag of that branch', document.body.classList.contains('ref-dragging') && $('.drag-image-label').textContent === 'feature/login');
   check('its row and its graph pill both dim', sb('local:feature/login').classList.contains('drag-source') && pill('local:feature/login').classList.contains('drag-source'));
   let o = over(pill('local:main'));
-  check('onto the main pill in the graph', o.one && o.hint === 'Merge or rebase with main…', `${o.lit}; “${o.hint}”`);
+  check('onto the main pill in the graph', o.one && o.hint === 'Merge into main · hold ⌥ to merge at once', `${o.lit}; “${o.hint}”`);
   o = over(sb('local:main'));
-  check('onto the main row in the sidebar', o.one && o.hint === 'Merge or rebase with main…', `${o.lit}; “${o.hint}”`);
+  check('onto the main row in the sidebar', o.one && o.hint === 'Merge into main · hold ⌥ to merge at once', `${o.lit}; “${o.hint}”`);
   o = over($('[data-drop="remote-host:origin"]'));
   check('onto the origin row', o.one && o.hint === 'Push to origin…', `${o.lit}; “${o.hint}”`);
   o = over($('[data-drop="section:local"]'));
@@ -176,7 +176,7 @@ async function run() {
   o = over(msg(C.login));
   check('not onto the commit it already points at', o.lit === 'nothing', o.lit);
   o = over(pill('local:top'));
-  check('a pill in a commit row wins over the row', o.one && o.hint === 'Merge or rebase with top…', `${o.lit}; “${o.hint}”`);
+  check('a pill in a commit row wins over the row', o.one && o.hint === 'Merge into top · hold ⌥ to merge at once', `${o.lit}; “${o.hint}”`);
   o = over(pill('local:main'));
   const target = at(pill('local:main'));
   release(target);
@@ -192,7 +192,7 @@ async function run() {
   // ---------------------------------------------------------------- a graph pill, onto a sidebar row
   startDrag(pill('local:main'));
   o = over(sb('local:top'));
-  check('a graph pill dragged onto a sidebar row', o.one && o.hint === 'Merge or rebase with top…', `${o.lit}; “${o.hint}”`);
+  check('a graph pill dragged onto a sidebar row', o.one && o.hint === 'Merge into top · hold ⌥ to merge at once', `${o.lit}; “${o.hint}”`);
   release(at(sb('local:top')));
   await settle();
   check('drops as the local branch', dropped.length === 2 && dropped[1].S.key === 'local:main' && dropped[1].T.key === 'local:top');

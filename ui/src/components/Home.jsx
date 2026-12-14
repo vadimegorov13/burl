@@ -3,16 +3,17 @@ import { git, app, on, popupMenu } from '../api.js';
 import { ui } from '../ui.js';
 import { basename, laneColor, LANE_COLORS } from '../lib/format.js';
 import { runOnRepos, subscribeOps, getOps } from '../repoOps.js';
+import { installPointerDrag } from '../lib/pointerDrag.js';
 import { Icon, Spinner } from './common.jsx';
 import { Select } from './Dropdown.jsx';
+import Frame, { SideTitle, SideSection } from './Frame.jsx';
 import { isMod, keys, revealLabel, terminalLabel } from '../platform.js';
 
-// Two panes: collections on the left (All, Favorites, Recent, your groups),
-// the selected collection's repositories on the right. Favorites and groups
-// can be ordered by dragging; repositories can be dragged onto any group.
-
-const DRAG_REPO = 'application/x-burl-repo';
-const DRAG_GROUP = 'application/x-burl-group';
+// Repositories: the collections (All, Open tabs, Favorites, Recently opened and
+// your groups) in the side card, the chosen collection's repositories in the
+// main card. Drag a repository onto Favorites or a group to add it, along an
+// ordered list to reorder it, and drag groups to reorder them. The drags are
+// pointer-based (lib/pointerDrag.js): HTML5 drops never reach Burl's window.
 const COLOR_NAMES = ['Blue', 'Violet', 'Pink', 'Orange', 'Yellow', 'Green', 'Cyan', 'Red', 'Indigo', 'Lime'];
 
 function tildify(p, home) {
@@ -118,55 +119,24 @@ function summarize(paths, sum) {
   return { behind, ahead, changed, loaded };
 }
 
-// ------------------------------------------------------------------ left pane item
+// ------------------------------------------------------------------ side card
 
-function CollectionItem({ c, active, onSelect, sum, dropping, onRepoDrop, onDragState, groupDrag }) {
+function CollectionItem({ c, active, onSelect, sum, insert }) {
   const st = summarize(c.paths, sum);
   const attention = st.behind > 0 || st.changed > 0;
   const color = c.group ? laneColor(c.group.color) : null;
   return (
     <div
-      className={`hm-coll${active ? ' on' : ''}${dropping ? ' drop' : ''}${c.group ? ' group' : ''}`}
+      className={`hm-coll${active ? ' on' : ''}${c.group ? ' group' : ''}`}
       style={color ? { '--group': color } : undefined}
       onClick={() => onSelect(c.id)}
       onContextMenu={c.onMenu}
-      draggable={!!c.group}
-      onDragStart={(e) => {
-        if (!c.group) return;
-        e.dataTransfer.setData(DRAG_GROUP, c.group.id);
-        e.dataTransfer.effectAllowed = 'move';
-      }}
-      onDragOver={(e) => {
-        const repo = c.acceptsRepos && e.dataTransfer.types.includes(DRAG_REPO);
-        const grp = c.group && e.dataTransfer.types.includes(DRAG_GROUP);
-        if (!repo && !grp) return;
-        e.preventDefault();
-        if (repo) onDragState(c.id);
-        if (grp) {
-          const r = e.currentTarget.getBoundingClientRect();
-          groupDrag.over(c.group.id, e.clientY < r.top + r.height / 2 ? 'before' : 'after');
-        }
-      }}
-      onDragLeave={() => {
-        onDragState(null);
-        if (c.group) groupDrag.over(null);
-      }}
-      onDrop={(e) => {
-        onDragState(null);
-        const repo = e.dataTransfer.getData(DRAG_REPO);
-        const gid = e.dataTransfer.getData(DRAG_GROUP);
-        if (repo && c.acceptsRepos) {
-          e.preventDefault();
-          onRepoDrop(c, repo);
-        } else if (gid && c.group) {
-          e.preventDefault();
-          groupDrag.drop(gid, c.group.id);
-        }
-      }}
-      title={c.group ? 'Drag to reorder · drop repositories here to add them' : c.acceptsRepos ? 'Drop repositories here' : ''}
+      data-drag={c.group ? `group:${c.group.id}` : undefined}
+      data-drop={c.acceptsRepos ? `coll:${c.id}` : undefined}
+      title={c.group ? 'Drag to reorder · drop repositories here to add them' : c.acceptsRepos ? 'Drop repositories here to add them' : ''}
     >
-      {c.group && groupDrag.target && groupDrag.target.id === c.group.id && <span className={`hm-insert ${groupDrag.target.pos}`} />}
-      {c.group ? <span className="hm-swatch" style={{ background: color }} /> : <Icon name={c.icon} size={15} className="hm-coll-icon" />}
+      {insert && <span className={`hm-insert ${insert}`} />}
+      {c.group ? <span className="hm-swatch" style={{ background: color }} /> : <Icon name={c.icon} size={14} className="hm-coll-icon" />}
       <span className="hm-coll-name">{c.title}</span>
       {attention && <span className="hm-attn" title={`${st.behind} commits to pull · ${st.changed} with changes`} />}
       <span className="hm-coll-count">{c.paths.length}</span>
@@ -224,7 +194,7 @@ function GroupCell({ path, memberOf, groups, onOpenGroup, onAddToGroup, onNewGro
   );
 }
 
-function RepoRow({ path, s, op, fav, checked, selecting, home, coll, groups, reorderable, insert, showGroups, onOpenGroup, onToggleFav, onCheck, onOpen, onRemove, onAddToGroup, onNewGroup, onRemoveFromGroup, onRowDrag }) {
+function RepoRow({ path, s, op, fav, checked, selecting, home, coll, groups, reorderable, insert, showGroups, onOpenGroup, onToggleFav, onCheck, onOpen, onRemove, onAddToGroup, onNewGroup, onRemoveFromGroup }) {
   const menu = async (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -276,27 +246,8 @@ function RepoRow({ path, s, op, fav, checked, selecting, home, coll, groups, reo
       }}
       onContextMenu={menu}
       title={path}
-      draggable
-      onDragStart={(e) => {
-        e.dataTransfer.setData(DRAG_REPO, path);
-        e.dataTransfer.effectAllowed = 'copyMove';
-        onRowDrag.start(path);
-      }}
-      onDragEnd={onRowDrag.end}
-      onDragOver={(e) => {
-        if (!reorderable || !e.dataTransfer.types.includes(DRAG_REPO)) return;
-        e.preventDefault();
-        const r = e.currentTarget.getBoundingClientRect();
-        onRowDrag.over(path, e.clientY < r.top + r.height / 2 ? 'before' : 'after');
-      }}
-      onDrop={(e) => {
-        if (!reorderable) return;
-        const from = e.dataTransfer.getData(DRAG_REPO);
-        if (!from) return;
-        e.preventDefault();
-        e.stopPropagation();
-        onRowDrag.drop(from);
-      }}
+      data-drag={`repo:${path}`}
+      data-drop={reorderable ? `row:${path}` : undefined}
     >
       {insert && <span className={`hm-insert ${insert}`} />}
       <span className={`hm-grip${reorderable ? '' : ' off'}`} title={reorderable ? 'Drag to reorder' : ''}>
@@ -345,29 +296,32 @@ function RepoRow({ path, s, op, fav, checked, selecting, home, coll, groups, reo
 
 // ------------------------------------------------------------------ screen
 
-export default function Home({ settings, update, home, onOpenPath, onOpenDialog, onClone, onInit, onScan }) {
+const halfOf = (el, point) => {
+  const r = el.getBoundingClientRect();
+  return point.y < r.top + r.height / 2 ? 'before' : 'after';
+};
+
+export default function Home({ settings, update, home, onOpenPath, onOpenDialog, onClone, onInit, onScan, sideTop, tabs, sideWidth, onSideWidth }) {
   const [q, setQ] = useState('');
   const [selected, setSelected] = useState(() => new Set());
   const [sum, setSum] = useState({});
   const [ops, setOps] = useState(getOps);
-  const [dropColl, setDropColl] = useState(null);
-  const [rowInsert, setRowInsert] = useState(null); // { path, pos }
-  const [groupInsert, setGroupInsert] = useState(null); // { id, pos }
-  const dragging = useRef(null);
-  const rowInsertRef = useRef(null); // live drop position (state lags a render behind)
-  const groupInsertRef = useRef(null);
+  const [rowInsert, setRowInsert] = useState(null); // { path, pos } while dragging along the list
+  const [groupInsert, setGroupInsert] = useState(null); // { id, pos } while dragging a group
   const searchRef = useRef(null);
+  const frameRef = useRef(null);
 
   const favorites = settings.favorites || [];
   const groups = settings.groups || [];
   const recent = (settings.recent || []).map((r) => r.path);
+  const openTabs = settings.tabs || [];
   const sort = settings.homeSort || 'manual';
 
   useEffect(() => subscribeOps(setOps), []);
 
   const allPaths = useMemo(
-    () => [...new Set([...(settings.library || []), ...favorites, ...recent, ...groups.flatMap((g) => g.paths), ...(settings.tabs || [])])],
-    [settings.library, favorites, recent.join('\n'), groups, settings.tabs], // eslint-disable-line react-hooks/exhaustive-deps
+    () => [...new Set([...(settings.library || []), ...favorites, ...recent, ...groups.flatMap((g) => g.paths), ...openTabs])],
+    [settings.library, favorites, recent.join('\n'), groups, openTabs], // eslint-disable-line react-hooks/exhaustive-deps
   );
 
   const key = allPaths.join('\n');
@@ -399,7 +353,7 @@ export default function Home({ settings, update, home, onOpenPath, onOpenDialog,
   const newGroup = async (paths = []) => {
     const v = await ui.prompt({
       title: 'New group',
-      message: paths.length ? `${paths.length} repositor${paths.length === 1 ? 'y' : 'ies'} will be added to it.` : 'Then drag repositories onto it in the list on the left.',
+      message: paths.length ? `${paths.length} repositor${paths.length === 1 ? 'y' : 'ies'} will be added to it.` : 'Then drag repositories onto it in the side bar.',
       fields: [{ name: 'name', label: 'Group name', placeholder: 'Work, School, Side projects…', autofocus: true }],
       confirmLabel: 'Create group',
     });
@@ -464,6 +418,7 @@ export default function Home({ settings, update, home, onOpenPath, onOpenDialog,
 
   const collections = [
     { id: 'all', title: 'All repositories', icon: 'list', paths: [...allPaths].sort(byName) },
+    ...(openTabs.length ? [{ id: 'open', title: 'Open tabs', icon: 'tabs', paths: openTabs }] : []),
     { id: 'fav', title: 'Favorites', icon: 'star', paths: favorites, ordered: true, acceptsRepos: true },
     { id: 'recent', title: 'Recently opened', icon: 'clock', paths: recent },
     ...groups.map((g) => ({
@@ -497,7 +452,7 @@ export default function Home({ settings, update, home, onOpenPath, onOpenDialog,
     if (!s || !s.counts) return 0;
     return (s.counts.conflicted ? 8 : 0) + (s.behind ? 4 : 0) + (hasChanges(s) ? 2 : 0) + (s.ahead ? 1 : 0);
   };
-  const effectiveSort = sort === 'manual' && !coll.ordered && coll.id !== 'recent' ? 'name' : sort;
+  const effectiveSort = sort === 'manual' && !coll.ordered && coll.id !== 'recent' && coll.id !== 'open' ? 'name' : sort;
   let paths = coll.paths;
   if (effectiveSort === 'name') paths = [...paths].sort(byName);
   else if (effectiveSort === 'recent') paths = [...paths].sort((a, b) => recentIdx(a) - recentIdx(b) || byName(a, b));
@@ -521,63 +476,24 @@ export default function Home({ settings, update, home, onOpenPath, onOpenDialog,
   const reorderWithin = (from, to, pos) => {
     if (from === to || !coll.ordered) return;
     const list = coll.paths.filter((p) => p !== from);
-    let idx = list.indexOf(to);
+    const idx = list.indexOf(to);
     if (idx === -1) list.push(from);
     else list.splice(pos === 'after' ? idx + 1 : idx, 0, from);
     if (coll.id === 'fav') update({ favorites: list });
     else setGroups((gs) => gs.map((g) => (g.id === coll.group.id ? { ...g, paths: list } : g)));
   };
 
-  const rowDrag = {
-    start: (p) => (dragging.current = p),
-    end: () => {
-      dragging.current = null;
-      rowInsertRef.current = null;
-      setRowInsert(null);
-      setDropColl(null);
-    },
-    over: (path, pos) => {
-      const cur = rowInsertRef.current;
-      if (!cur || cur.path !== path || cur.pos !== pos) {
-        rowInsertRef.current = { path, pos };
-        setRowInsert({ path, pos });
-      }
-    },
-    drop: (from) => {
-      const at = rowInsertRef.current;
-      if (at) reorderWithin(from, at.path, at.pos);
-      rowInsertRef.current = null;
-      setRowInsert(null);
-    },
+  const moveGroup = (fromId, toId, pos) => {
+    if (fromId === toId) return;
+    const moving = groups.find((g) => g.id === fromId);
+    const list = groups.filter((g) => g.id !== fromId);
+    const idx = list.findIndex((g) => g.id === toId);
+    if (!moving || idx === -1) return;
+    list.splice(pos === 'after' ? idx + 1 : idx, 0, moving);
+    update({ groups: list });
   };
 
-  const groupDrag = {
-    target: groupInsert,
-    over: (id, pos) => {
-      if (!id) {
-        groupInsertRef.current = null;
-        return setGroupInsert(null);
-      }
-      const cur = groupInsertRef.current;
-      if (!cur || cur.id !== id || cur.pos !== pos) {
-        groupInsertRef.current = { id, pos };
-        setGroupInsert({ id, pos });
-      }
-    },
-    drop: (fromId, toId) => {
-      const pos = groupInsertRef.current ? groupInsertRef.current.pos : 'before';
-      groupInsertRef.current = null;
-      setGroupInsert(null);
-      if (fromId === toId) return;
-      const moving = groups.find((g) => g.id === fromId);
-      const list = groups.filter((g) => g.id !== fromId);
-      const idx = list.findIndex((g) => g.id === toId);
-      list.splice(pos === 'after' ? idx + 1 : idx, 0, moving);
-      update({ groups: list });
-    },
-  };
-
-  const onRepoDrop = (c, p) => {
+  const addByDrop = (c, p) => {
     if (c.id === 'fav') {
       if (!favorites.includes(p)) update({ favorites: [...favorites, p] });
       ui.toast(`${basename(p)} added to Favorites`, { kind: 'success', timeout: 2000 });
@@ -586,6 +502,92 @@ export default function Home({ settings, update, home, onOpenPath, onOpenDialog,
       ui.toast(`${basename(p)} added to “${c.group.name}”`, { kind: 'success', timeout: 2000 });
     }
   };
+
+  // ---------------------------------------------------------------- dragging (pointer-based)
+
+  const live = useRef({});
+  live.current = { collections, coll, reorderWithin, moveGroup, addByDrop, favorites };
+  const rowInsertRef = useRef(null);
+  const groupInsertRef = useRef(null);
+  useEffect(() => {
+    const el = frameRef.current;
+    if (!el) return undefined;
+    const setRow = (v) => {
+      const cur = rowInsertRef.current;
+      if (cur === v || (cur && v && cur.path === v.path && cur.pos === v.pos)) return;
+      rowInsertRef.current = v;
+      setRowInsert(v);
+    };
+    const setGroup = (v) => {
+      const cur = groupInsertRef.current;
+      if (cur === v || (cur && v && cur.id === v.id && cur.pos === v.pos)) return;
+      groupInsertRef.current = v;
+      setGroupInsert(v);
+    };
+    const end = () => {
+      setRow(null);
+      setGroup(null);
+    };
+    return installPointerDrag(el, {
+      bodyClass: 'repo-dragging',
+      scrollers: '.hm-list, .side-scroll',
+      source: (srcEl) => {
+        const k = srcEl.getAttribute('data-drag') || '';
+        if (k.startsWith('repo:')) return { data: { kind: 'repo', path: k.slice(5) }, label: basename(k.slice(5)) };
+        if (k.startsWith('group:')) {
+          const c = live.current.collections.find((x) => x.group && x.group.id === k.slice(6));
+          return c ? { data: { kind: 'group', id: c.group.id }, label: c.title } : null;
+        }
+        return null;
+      },
+      target: (t, d, point) => {
+        const k = t.getAttribute('data-drop');
+        if (!k) return null;
+        const L = live.current;
+        if (d.kind === 'repo') {
+          if (k.startsWith('row:')) {
+            const to = k.slice(4);
+            if (to === d.path || !L.coll.paths.includes(d.path)) return null;
+            setGroup(null);
+            setRow({ path: to, pos: halfOf(t, point) });
+            return { data: { kind: 'row', path: to }, hint: 'Move here' };
+          }
+          if (k.startsWith('coll:')) {
+            const c = L.collections.find((x) => x.id === k.slice(5));
+            if (!c || !c.acceptsRepos) return null;
+            setRow(null);
+            setGroup(null);
+            const has = c.paths.includes(d.path);
+            return { data: { kind: 'coll', id: c.id }, hint: has ? ['Already in ', c.title] : ['Add to ', c.title] };
+          }
+          return null;
+        }
+        if (d.kind === 'group' && k.startsWith('coll:g:')) {
+          const id = k.slice(7);
+          if (id === d.id) return null;
+          setRow(null);
+          setGroup({ id, pos: halfOf(t, point) });
+          return { data: { kind: 'group', id }, hint: 'Move here' };
+        }
+        return null;
+      },
+      drop: (d, t) => {
+        const L = live.current;
+        if (d.kind === 'repo' && t.kind === 'row') {
+          const at = rowInsertRef.current;
+          if (at) L.reorderWithin(d.path, at.path, at.pos);
+        } else if (d.kind === 'repo' && t.kind === 'coll') {
+          const c = L.collections.find((x) => x.id === t.id);
+          if (c) L.addByDrop(c, d.path);
+        } else if (d.kind === 'group' && t.kind === 'group') {
+          const at = groupInsertRef.current;
+          if (at) L.moveGroup(d.id, at.id, at.pos);
+        }
+        end();
+      },
+      cancel: end,
+    });
+  }, []);
 
   const check = (p) =>
     setSelected((s) => {
@@ -630,44 +632,53 @@ export default function Home({ settings, update, home, onOpenPath, onOpenDialog,
   if (st.changed) summaryParts.push(<span key="c" className="wip-count mod"><Icon name="edit" size={11} /> {st.changed} with changes</span>);
   if (st.loaded === coll.paths.length && coll.paths.length && !st.behind && !st.ahead && !st.changed) summaryParts.push(<span key="u" className="hm-clean"><Icon name="checkCircle" size={11} /> all up to date</span>);
 
-  return (
-    <div className="hm">
-      <aside className="hm-side">
-        <button className="btn primary hm-add" onClick={addMenu}>
-          <Icon name="plus" size={14} /> Add repositories <Icon name="chevronDown" size={12} />
-        </button>
-        <div className="hm-side-label">Library</div>
-        {collections
-          .filter((c) => !c.group)
-          .map((c) => (
-            <CollectionItem key={c.id} c={c} active={coll.id === c.id} onSelect={select} sum={sum} dropping={dropColl === c.id} onRepoDrop={onRepoDrop} onDragState={setDropColl} groupDrag={groupDrag} />
-          ))}
-        <div className="hm-side-label">
-          Groups
-          <button className="icon-btn" title="New group" onClick={() => newGroup([])}>
-            <Icon name="plus" size={13} />
+  const item = (c) => (
+    <CollectionItem key={c.id} c={c} active={coll.id === c.id} onSelect={select} sum={sum} insert={c.group && groupInsert && groupInsert.id === c.group.id ? groupInsert.pos : null} />
+  );
+
+  const side = (
+    <>
+      {sideTop}
+      <SideTitle
+        title="Repositories"
+        actions={[
+          { label: 'Scan a folder for repositories…', icon: 'search', hint: keys('⌥⌘O'), onClick: onScan },
+          { label: 'Open a repository…', icon: 'folder', hint: keys('⌘O'), onClick: onOpenDialog },
+          { label: 'Clone a repository…', icon: 'download', hint: keys('⇧⌘O'), onClick: onClone },
+        ]}
+      />
+      <div className="side-scroll">
+        <div className="hs-add">
+          <button className="btn primary hm-add" onClick={addMenu}>
+            <Icon name="plus" size={14} /> Add repositories <Icon name="chevronDown" size={12} />
           </button>
         </div>
-        {collections
-          .filter((c) => c.group)
-          .map((c) => (
-            <CollectionItem key={c.id} c={c} active={coll.id === c.id} onSelect={select} sum={sum} dropping={dropColl === c.id} onRepoDrop={onRepoDrop} onDragState={setDropColl} groupDrag={groupDrag} />
-          ))}
-        {groups.length === 0 ? (
-          <button className="hm-newgroup empty" onClick={() => newGroup([])}>
-            <Icon name="plus" size={13} />
-            <span>
-              New group
-              <small>Collect related repos to fetch or pull them together</small>
-            </span>
-          </button>
-        ) : (
-          <button className="hm-newgroup" onClick={() => newGroup([])}>
-            <Icon name="plus" size={13} /> New group
-          </button>
-        )}
-      </aside>
+        <SideSection id="home:library" title="Library">
+          {collections.filter((c) => !c.group).map(item)}
+        </SideSection>
+        <SideSection id="home:groups" title="Groups" count={groups.length || null} actions={[{ label: 'New group…', icon: 'plus', onClick: () => newGroup([]) }]}>
+          {collections.filter((c) => c.group).map(item)}
+          {groups.length === 0 ? (
+            <button className="hm-newgroup empty" onClick={() => newGroup([])}>
+              <Icon name="plus" size={13} />
+              <span>
+                New group
+                <small>Collect related repositories to fetch or pull them together</small>
+              </span>
+            </button>
+          ) : (
+            <button className="hm-newgroup" onClick={() => newGroup([])}>
+              <Icon name="plus" size={13} /> New group
+            </button>
+          )}
+        </SideSection>
+      </div>
+    </>
+  );
 
+  const main = (
+    <>
+      {tabs}
       <section className="hm-main">
         <header className="hm-head" style={color ? { '--group': color } : undefined}>
           <div className="hm-title">
@@ -759,7 +770,7 @@ export default function Home({ settings, update, home, onOpenPath, onOpenDialog,
               width={170}
               onChange={(v) => update({ homeSort: v })}
               options={[
-                { value: 'manual', label: coll.ordered ? 'Manual (drag)' : coll.id === 'recent' ? 'Most recent' : 'Manual (by name)' },
+                { value: 'manual', label: coll.ordered ? 'Manual (drag)' : coll.id === 'recent' ? 'Most recent' : coll.id === 'open' ? 'Tab order' : 'Manual (by name)' },
                 { value: 'name', label: 'Name' },
                 { value: 'recent', label: 'Recently opened' },
                 { value: 'status', label: 'Needs attention' },
@@ -769,20 +780,20 @@ export default function Home({ settings, update, home, onOpenPath, onOpenDialog,
           </div>
         )}
 
-        <div className="hm-list" onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget) && setRowInsert(null)}>
+        <div className="hm-list">
           {coll.paths.length === 0 && (
             <div className="hm-empty">
               {coll.id === 'fav' ? (
                 <>
                   <Icon name="star" size={26} />
                   <h2>No favorites yet</h2>
-                  <p>Star a repository, or drag one onto Favorites on the left. Your first nine favorites open with {keys('⌃⌘1–9')}.</p>
+                  <p>Star a repository, or drag one onto Favorites in the side bar. Your first nine favorites open with {keys('⌃⌘1–9')}.</p>
                 </>
               ) : coll.group ? (
                 <>
                   <span className="hm-swatch huge" style={{ background: color }} />
                   <h2>“{coll.title}” is empty</h2>
-                  <p>Drag repositories onto “{coll.title}” in the list on the left, or select several in All repositories and choose Add to group.</p>
+                  <p>Drag repositories onto “{coll.title}” in the side bar, or select several in All repositories and choose Add to group.</p>
                   <button className="btn" onClick={() => select('all')}>
                     Go to All repositories
                   </button>
@@ -824,7 +835,7 @@ export default function Home({ settings, update, home, onOpenPath, onOpenDialog,
               coll={coll}
               groups={groups}
               reorderable={reorderable}
-              insert={rowInsert && rowInsert.path === p && dragging.current !== p ? rowInsert.pos : null}
+              insert={rowInsert && rowInsert.path === p ? rowInsert.pos : null}
               onToggleFav={toggleFav}
               onCheck={check}
               onOpen={onOpenPath}
@@ -832,14 +843,15 @@ export default function Home({ settings, update, home, onOpenPath, onOpenDialog,
               onAddToGroup={addToGroup}
               onNewGroup={newGroup}
               onRemoveFromGroup={removeFromGroup}
-              onRowDrag={rowDrag}
               showGroups={!coll.group}
               onOpenGroup={(gid) => select(`g:${gid}`)}
             />
           ))}
-          {reorderable && paths.length > 1 && <div className="hm-hint">Drag the ⋮⋮ handle to reorder{coll.id === 'fav' ? `. Order sets the ${keys('⌃⌘1–9')} shortcuts` : ''}.</div>}
+          {reorderable && paths.length > 1 && <div className="hm-hint">Drag a repository to reorder{coll.id === 'fav' ? `. Order sets the ${keys('⌃⌘1–9')} shortcuts` : ''}.</div>}
         </div>
       </section>
-    </div>
+    </>
   );
+
+  return <Frame frameRef={frameRef} side={side} main={main} sideWidth={sideWidth} onSideWidth={onSideWidth} />;
 }

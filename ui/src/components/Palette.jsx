@@ -107,9 +107,10 @@ export default function Palette({ settings, onClose, nav }) {
         { id: 'accounts', label: 'Accounts (GitHub, GitLab, Bitbucket…)…', icon: 'user', run: () => nav.prefs('accounts') },
         { id: 'columns', label: 'Choose graph columns…', icon: 'gear', run: () => nav.prefs('graph') },
         { id: 'shortcuts', label: 'Keyboard shortcuts', icon: 'keyboard', run: () => nav.prefs('shortcuts') },
-        { id: 'sidebar', label: 'Toggle sidebar', icon: 'list', hint: '⌘J', run: () => bus.emit('menu', 'toggle-sidebar') },
-        { id: 'panel', label: 'Toggle details panel', icon: 'list', hint: '⇧⌘J', run: () => bus.emit('menu', 'toggle-panel') },
+        { id: 'panel', label: 'Show or hide details', icon: 'list', hint: '⇧⌘J', keywords: 'panel toggle side bar right', run: () => bus.emit('menu', 'toggle-panel') },
         { id: 'find', label: 'Search commits', icon: 'search', hint: '⌘F', run: () => bus.emit('menu', 'find') },
+        { id: 'git-output', label: 'Show git output', icon: 'terminal', hint: '⇧⌘U', keywords: 'log commands history console what git did', run: () => nav.gitOutput() },
+        { id: 'updates', label: 'Check for updates…', icon: 'download', keywords: 'update new version', run: () => nav.checkUpdates() },
       ],
     });
     return g;
