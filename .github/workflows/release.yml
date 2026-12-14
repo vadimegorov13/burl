@@ -135,7 +135,9 @@ jobs:
           fi
           if [ "$RUNNER_OS" = "macOS" ] && [ -n "$APPLE_CERTIFICATE" ]; then
             for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
-              [ -n "$(printenv "$v")" ] && { echo "$v<<__BURL_EOF__"; printenv "$v"; echo "__BURL_EOF__"; } >> "$GITHUB_ENV"
+              if [ -n "$(printenv "$v")" ]; then
+                { echo "$v<<__BURL_EOF__"; printenv "$v"; echo "__BURL_EOF__"; } >> "$GITHUB_ENV"
+              fi
             done
           elif [ "$RUNNER_OS" = "macOS" ]; then
             echo "::notice::No Apple signing secrets: the Mac app is signed ad hoc and not notarized."
@@ -148,6 +150,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
+          tauriScript: npx tauri
           releaseId: ${{ needs.draft.outputs.id }}
           # Only for the links in latest.json, so they still work once the draft is published.
           tagName: v__VERSION__
