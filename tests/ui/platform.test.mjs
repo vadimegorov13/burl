@@ -15,6 +15,7 @@ test('shortcut hints stay Mac-style on macOS and become Ctrl+… elsewhere', () 
   assert.equal(keys('⌥⇧⌘S', 'windows'), 'Ctrl+Alt+Shift+S');
   // The favorites: ⌃⌘ on a Mac, Ctrl+Shift elsewhere (as in menu.rs)
   assert.equal(keys('⌃⌘1 … ⌃⌘9', 'windows'), 'Ctrl+Shift+1 … Ctrl+Shift+9');
+  assert.equal(keys('⌘0 · ⌘= · ⌘-', 'windows'), 'Ctrl+0 · Ctrl+= · Ctrl+-');
   assert.equal(keys('Esc', 'windows'), 'Esc');
   assert.equal(keys(null, 'windows'), null);
 });

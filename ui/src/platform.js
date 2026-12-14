@@ -55,7 +55,7 @@ const NAMES = { '↩': 'Enter', '⌫': 'Backspace', '⌦': 'Delete', '⎋': 'Esc
  */
 export function keys(s, on = os) {
   if (!s || on === 'macos') return s;
-  return String(s).replace(/([⌃⌥⇧⌘]+)(-?)(↩|⌫|⌦|⎋|⇥)?/g, (_, mods, dash, special) => {
+  return String(s).replace(/([⌃⌥⇧⌘]+)(-(?=[a-z]))?(↩|⌫|⌦|⎋|⇥)?/g, (_, mods, dash, special) => {
     const has = (m) => mods.includes(m);
     const ctrl = has('⌘') || has('⌃');
     const shift = has('⇧') || (has('⌘') && has('⌃'));
