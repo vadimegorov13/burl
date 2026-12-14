@@ -202,6 +202,32 @@ function Updates({ settings, update }) {
   );
 }
 
+// ---------------------------------------------------------------- about
+
+const LINKS = [
+  { label: 'Burl on GitHub', icon: 'github', url: 'https://github.com/vadimegorov13/burl' },
+  { label: 'Report an Issue…', icon: 'alert', url: 'https://github.com/vadimegorov13/burl/issues/new/choose' },
+  { label: 'Sponsor Burl…', icon: 'star', url: 'https://github.com/sponsors/vadimegorov13' },
+];
+
+function AboutBurl() {
+  const [info, setInfo] = useState(null);
+  useEffect(() => {
+    app.appInfo().then(setInfo, () => {});
+  }, []);
+  return (
+    <Row label={info ? `Burl ${info.version}` : 'Burl'} hint="Free and open source under the MIT licence. If Burl helps you, sponsoring it on GitHub keeps it going.">
+      <div className="row-gap">
+        {LINKS.map((l) => (
+          <button key={l.url} className="btn btn-sm" onClick={() => app.openExternal(l.url)}>
+            <Icon name={l.icon} size={12} /> {l.label}
+          </button>
+        ))}
+      </div>
+    </Row>
+  );
+}
+
 function Row({ label, hint, children }) {
   return (
     <div className="pref-row">
@@ -613,6 +639,8 @@ export default function Preferences({ settings, update, gh, onGhChanged, initial
               </Row>
               <h3 className="pref-sub">Updates</h3>
               <Updates settings={settings} update={update} />
+              <h3 className="pref-sub">About</h3>
+              <AboutBurl />
             </>
           )}
 
