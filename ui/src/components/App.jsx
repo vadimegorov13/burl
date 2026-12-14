@@ -15,7 +15,7 @@ import RepoChooser from './RepoChooser.jsx';
 import { setAvatars, clearAvatars } from '../avatars.js';
 import { disposeRoot as disposeTerminals } from '../terminals.js';
 import { applyTheme, resolveTheme } from '../theme.js';
-import { revealLabel } from '../platform.js';
+import { isMac, revealLabel } from '../platform.js';
 
 // ------------------------------------------------------------------ left rail
 
@@ -64,7 +64,7 @@ function Rail({ view, hasRepo, activeName, lpBadge, gh, onView, onPrefs }) {
   const user = gh && gh.user;
   return (
     <nav className="rail">
-      <WindowControls />
+      {isMac && <WindowControls />}
       <div className="rail-nav">
         <RailBtn icon="list" label="Repositories" hint="⌥⌘1" active={view === 'repositories'} onClick={() => onView('repositories')} />
         <RailBtn icon="radar" label="Radar" hint="⌥⌘2 · PRs, issues & uncommitted work" active={view === 'launchpad'} badge={lpBadge} onClick={() => onView('launchpad')} />
