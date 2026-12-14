@@ -8,12 +8,11 @@ pub mod write;
 
 use serde::Serialize;
 use serde_json::Value;
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::RwLock;
-
-const EXTRA_PATH: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 const BASE_ARGS: &[&str] = &["-c", "core.quotepath=false", "-c", "color.ui=false", "-c", "log.showSignature=false"];
 
 /// What a failed git command said, in the shape the interface shows.
@@ -56,17 +55,58 @@ pub fn set_extra_env(env: Vec<(String, String)>) {
     *EXTRA_ENV.write().unwrap() = env;
 }
 
-/// PATH with the usual install locations added: apps opened from the Finder
-/// get a short PATH that misses Homebrew's git, git-lfs and gpg.
+/// Where git, git-lfs, gpg and editors' launchers usually live, beyond PATH.
+fn extra_path() -> Vec<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        // Apps opened from the Finder get a short PATH that misses Homebrew's git, git-lfs and gpg.
+        ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].iter().map(PathBuf::from).collect()
+    }
+    #[cfg(windows)]
+    {
+        let mut v = Vec::new();
+        for var in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
+            if let Some(d) = std::env::var_os(var) {
+                v.push(PathBuf::from(d).join("Git").join("cmd"));
+            }
+        }
+        if let Some(d) = std::env::var_os("LOCALAPPDATA") {
+            v.push(PathBuf::from(d).join("Programs").join("Git").join("cmd"));
+        }
+        v
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let mut v: Vec<PathBuf> = ["/usr/local/bin", "/usr/bin", "/bin", "/snap/bin"].iter().map(PathBuf::from).collect();
+        if let Some(h) = dirs::home_dir() {
+            v.push(h.join(".local").join("bin"));
+        }
+        v
+    }
+}
+
+/// PATH with the usual install locations added (in the system's own form:
+/// `:` between folders on macOS and Linux, `;` on Windows).
 pub fn search_path() -> String {
-    let current = std::env::var("PATH").unwrap_or_default();
-    let mut parts: Vec<String> = current.split(':').filter(|p| !p.is_empty()).map(String::from).collect();
-    for p in EXTRA_PATH {
-        if !parts.iter().any(|x| x == p) {
-            parts.push(p.to_string());
+    let current = std::env::var_os("PATH").unwrap_or_default();
+    let mut parts: Vec<PathBuf> = std::env::split_paths(&current).filter(|p| !p.as_os_str().is_empty()).collect();
+    for p in extra_path() {
+        if !parts.contains(&p) {
+            parts.push(p);
         }
     }
-    parts.join(":")
+    std::env::join_paths(parts).unwrap_or_else(|_| OsString::from(current)).to_string_lossy().into_owned()
+}
+
+/// What to say when there's no git to run.
+fn git_missing() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "git was not found. Install the Xcode Command Line Tools (xcode-select --install) or Homebrew git."
+    } else if cfg!(windows) {
+        "git was not found. Install Git for Windows from https://git-scm.com/download/win, then open Burl again."
+    } else {
+        "git was not found. Install git with your package manager (for example: sudo apt install git), then open Burl again."
+    }
 }
 
 /// The environment git runs with.
@@ -119,7 +159,7 @@ fn first_line(stderr: &str, stdout: &str, sub: &str) -> String {
 /// Run git and return its raw output when the exit code is accepted.
 pub fn run_raw<S: AsRef<str>>(cwd: &Path, args: &[S], o: Opts) -> R<RawOut> {
     let args: Vec<&str> = args.iter().map(|a| a.as_ref()).collect();
-    let mut cmd = Command::new("git");
+    let mut cmd = crate::process::command("git");
     cmd.args(BASE_ARGS).args(&args).current_dir(cwd);
     cmd.env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("GIT_INDEX_FILE");
     for (k, v) in build_env() {
@@ -134,7 +174,7 @@ pub fn run_raw<S: AsRef<str>>(cwd: &Path, args: &[S], o: Opts) -> R<RawOut> {
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            GitError::msg("git was not found. Install the Xcode Command Line Tools (xcode-select --install) or Homebrew git.")
+            GitError::msg(git_missing())
         } else {
             GitError::msg(format!("Could not run git: {e}"))
         }
@@ -232,4 +272,15 @@ pub fn safe_join(root: &Path, rel: &str) -> R<PathBuf> {
 /// Quote for a POSIX shell (only used for GIT_SEQUENCE_EDITOR and `exec` lines, which git runs with sh).
 pub fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// A file's path quoted for the shell git runs its editor and `exec` lines with. On
+/// Windows that's Git for Windows' sh, which takes `C:/x/y` more reliably than `C:\x\y`.
+pub fn sh_path(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    if cfg!(windows) {
+        sh_quote(&s.replace('\\', "/"))
+    } else {
+        sh_quote(&s)
+    }
 }

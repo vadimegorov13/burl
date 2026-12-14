@@ -1,8 +1,26 @@
-//! The menu bar. Every item sends its id to the window as a `menu` event;
-//! the interface decides what it does.
+//! The menu bar. Every item sends its id to the window as a `menu` event and
+//! the interface decides what it does, except the few `lib.rs` handles itself
+//! (links, and on Windows and Linux quitting and the window's own items).
+//!
+//! macOS gets the Burl menu (About, Settings, Services, Hide, Quit); Windows
+//! and Linux put Settings and Quit in File, and About and Check for Updates in Help.
 
 use tauri::menu::{AboutMetadataBuilder, Menu, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::{AppHandle, Runtime};
+
+pub const SPONSOR_URL: &str = "https://github.com/sponsors/vadimegorov13";
+pub const ISSUES_URL: &str = "https://github.com/vadimegorov13/burl/issues/new/choose";
+pub const REPO_URL: &str = "https://github.com/vadimegorov13/burl";
+
+/// The web page a Help menu item opens.
+pub fn link(id: &str) -> Option<&'static str> {
+    match id {
+        "sponsor" => Some(SPONSOR_URL),
+        "report-issue" => Some(ISSUES_URL),
+        "github-repo" => Some(REPO_URL),
+        _ => None,
+    }
+}
 
 fn item<R: Runtime>(app: &AppHandle<R>, id: &str, text: &str, accel: Option<&str>) -> tauri::Result<tauri::menu::MenuItem<R>> {
     let mut b = MenuItemBuilder::with_id(id, text);
@@ -13,22 +31,15 @@ fn item<R: Runtime>(app: &AppHandle<R>, id: &str, text: &str, accel: Option<&str
 }
 
 pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
+    let mac = cfg!(target_os = "macos");
     let version = app.package_info().version.to_string();
-    let about = AboutMetadataBuilder::new().name(Some("Burl")).version(Some(version)).copyright(Some("Uses your own git. No account needed.")).build();
-    let app_menu = SubmenuBuilder::new(app, "Burl")
-        .item(&PredefinedMenuItem::about(app, Some("About Burl"), Some(about))?)
-        .separator()
-        .item(&item(app, "prefs", "Settings…", Some("CmdOrCtrl+,"))?)
-        .item(&item(app, "check-updates", "Check for Updates…", None)?)
-        .separator()
-        .services()
-        .separator()
-        .hide()
-        .hide_others()
-        .show_all()
-        .separator()
-        .quit()
-        .build()?;
+    let about = AboutMetadataBuilder::new()
+        .name(Some("Burl"))
+        .version(Some(version))
+        .copyright(Some("© 2026 Vadim Egorov. MIT licence. Uses your own git."))
+        .website(Some(REPO_URL))
+        .website_label(Some("Burl on GitHub"))
+        .build();
     let file = SubmenuBuilder::new(app, "File")
         .item(&item(app, "open", "Open Repository…", Some("CmdOrCtrl+O"))?)
         .item(&item(app, "clone", "Clone Repository…", Some("CmdOrCtrl+Shift+O"))?)
@@ -41,9 +52,17 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&item(app, "apply-patch", "Apply Patch File…", None)?)
         .separator()
         .item(&item(app, "terminal", "Open in External Terminal", Some("CmdOrCtrl+Alt+T"))?)
-        .item(&item(app, "finder", "Show in Finder", Some("CmdOrCtrl+Alt+F"))?)
-        .item(&item(app, "editor", "Open in Editor", Some("CmdOrCtrl+Shift+E"))?)
-        .build()?;
+        .item(&item(app, "finder", reveal_label(), Some("CmdOrCtrl+Alt+F"))?)
+        .item(&item(app, "editor", "Open in Editor", Some("CmdOrCtrl+Shift+E"))?);
+    let file = if mac {
+        file.build()?
+    } else {
+        file.separator()
+            .item(&item(app, "prefs", "Settings…", Some("Ctrl+,"))?)
+            .separator()
+            .item(&item(app, "quit", if cfg!(windows) { "Exit" } else { "Quit" }, Some("Ctrl+Q"))?)
+            .build()?
+    };
     let edit = SubmenuBuilder::new(app, "Edit")
         .undo()
         .redo()
@@ -77,8 +96,8 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&item(app, "zoom-reset", "Actual Size", Some("CmdOrCtrl+0"))?)
         .item(&item(app, "zoom-in", "Zoom In", Some("CmdOrCtrl+="))?)
         .item(&item(app, "zoom-out", "Zoom Out", Some("CmdOrCtrl+-"))?)
-        .separator()
-        .fullscreen();
+        .separator();
+    view = if mac { view.fullscreen() } else { view.item(&item(app, "fullscreen", "Full Screen", Some("F11"))?) };
     if cfg!(debug_assertions) {
         view = view.separator().item(&item(app, "devtools", "Web Inspector", Some("CmdOrCtrl+Alt+I"))?);
     }
@@ -105,11 +124,56 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         go = go.item(&item(app, &format!("tab-{i}"), &format!("Tab {i}"), Some(&format!("CmdOrCtrl+{i}")))?);
     }
     go = go.separator();
+    // ⌃⌘1–9 on macOS; Ctrl+Shift+1–9 elsewhere, where ⌘ and ⌃ are both Ctrl
+    // (and Ctrl+Alt is AltGr, which types characters on many keyboards).
+    let fav = if mac { "Cmd+Ctrl" } else { "Ctrl+Shift" };
     for i in 1..=9 {
-        go = go.item(&item(app, &format!("fav-{i}"), &format!("Favorite Repository {i}"), Some(&format!("CmdOrCtrl+Ctrl+{i}")))?);
+        go = go.item(&item(app, &format!("fav-{i}"), &format!("Favorite Repository {i}"), Some(&format!("{fav}+{i}")))?);
     }
     let go = go.build()?;
-    let window = SubmenuBuilder::new(app, "Window").minimize().maximize().separator().close_window().build()?;
-    let help = SubmenuBuilder::new(app, "Help").item(&item(app, "shortcuts", "Keyboard Shortcuts", Some("CmdOrCtrl+/"))?).build()?;
-    Menu::with_items(app, &[&app_menu, &file, &edit, &view, &repo, &go, &window, &help])
+    let window = if mac {
+        SubmenuBuilder::new(app, "Window").minimize().maximize().separator().close_window().build()?
+    } else {
+        SubmenuBuilder::new(app, "Window").item(&item(app, "minimize", "Minimize", None)?).item(&item(app, "maximize", "Maximize", None)?).build()?
+    };
+    let mut help = SubmenuBuilder::new(app, "Help")
+        .item(&item(app, "shortcuts", "Keyboard Shortcuts", Some("CmdOrCtrl+/"))?)
+        .separator()
+        .item(&item(app, "github-repo", "Burl on GitHub", None)?)
+        .item(&item(app, "report-issue", "Report an Issue…", None)?)
+        .item(&item(app, "sponsor", "Sponsor Burl…", None)?);
+    if !mac {
+        help = help.separator().item(&item(app, "check-updates", "Check for Updates…", None)?).item(&PredefinedMenuItem::about(app, Some("About Burl"), Some(about.clone()))?);
+    }
+    let help = help.build()?;
+    if mac {
+        let app_menu = SubmenuBuilder::new(app, "Burl")
+            .item(&PredefinedMenuItem::about(app, Some("About Burl"), Some(about))?)
+            .separator()
+            .item(&item(app, "prefs", "Settings…", Some("CmdOrCtrl+,"))?)
+            .item(&item(app, "check-updates", "Check for Updates…", None)?)
+            .separator()
+            .services()
+            .separator()
+            .hide()
+            .hide_others()
+            .show_all()
+            .separator()
+            .quit()
+            .build()?;
+        Menu::with_items(app, &[&app_menu, &file, &edit, &view, &repo, &go, &window, &help])
+    } else {
+        Menu::with_items(app, &[&file, &edit, &view, &repo, &go, &window, &help])
+    }
+}
+
+/// What the system's file manager is called.
+pub fn reveal_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Show in Finder"
+    } else if cfg!(windows) {
+        "Show in Explorer"
+    } else {
+        "Show in Files"
+    }
 }
