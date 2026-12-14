@@ -1,0 +1,77 @@
+# Tests and a build of the real app on macOS, Windows and Linux, for every push and pull request.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-latest
+          - name: Windows
+            os: windows-latest
+          - name: Linux
+            os: ubuntu-22.04
+    steps:
+      # Before the checkout: Windows runners turn on core.autocrlf, which would
+      # change the line endings the tests (and the files they read) expect.
+      - name: Git settings
+        run: |
+          git config --global core.autocrlf false
+          git config --global user.name "Burl CI"
+          git config --global user.email "ci@burl.invalid"
+          git config --global init.defaultBranch main
+
+      - uses: actions/checkout@v4
+
+      - name: Linux libraries (WebKitGTK, D-Bus)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libdbus-1-dev libssl-dev libxdo-dev build-essential pkg-config
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install JavaScript tools
+        run: npm ci
+
+      - name: Interface tests
+        run: node --test tests/ui/*.mjs
+
+      - name: Build the interface
+        run: node build.mjs
+
+      - name: Rust tests
+        working-directory: src-tauri
+        run: cargo test --locked
+
+      - name: Build the app
+        run: npx tauri build --debug --no-bundle
