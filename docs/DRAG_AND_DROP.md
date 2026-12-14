@@ -67,6 +67,7 @@ When a pill sits inside a commit row, the pill wins if it is a valid target for 
 - **Spring-loading**: holding over a collapsed section header or a folded folder for 600 ms opens it. The "+N" pill pop-up opens on hover as usual.
 - **Cancel**: Escape (the key press goes no further), the right mouse button, or the window losing focus. Releasing outside the window cancels.
 - **After a drag**, the click the browser sends on mouse up is swallowed, so nothing gets selected or toggled by accident.
+- **No text selection**: pressing on something you can drag belongs to the drag. While the button is down on a source, the browser's `selectstart` is refused (that also stops a double-click from selecting a word), any selection is cleared when the drag starts, and `body.drag-active` makes the whole page unselectable until it ends. Burl's window is WebKit on macOS and Linux, which reads only `-webkit-user-select`, so `styles.css` gives every `user-select` its prefixed twin.
 - **Stale data**: the source is looked up again in the latest snapshot at drop time. If it is gone: "That branch no longer exists." ("That tag no longer exists." for a tag; the same for a target that has gone.)
 
 *As built*: spring-loading marks collapsed headers and folded folders with `data-spring`, and the engine clicks the element (the sidebar opens them on click). Edge scrolling moves 18 px a frame at the very edge, scaled down with distance, on animation frames; the engine takes the frame scheduler as an option so a test can step frames (a hidden web view gets none).

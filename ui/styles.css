@@ -70,6 +70,7 @@ body {
   font: 12.5px/1.4 var(--font);
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
+  -webkit-user-select: none;
   user-select: none;
   cursor: default;
 }
@@ -96,6 +97,7 @@ input,
 textarea {
   font: inherit;
   color: var(--text);
+  -webkit-user-select: text;
   user-select: text;
 }
 
@@ -1633,6 +1635,7 @@ kbd {
 
 .cp-message {
   padding: 14px 14px 10px;
+  -webkit-user-select: text;
   user-select: text;
 }
 
@@ -1862,6 +1865,7 @@ kbd {
   padding: 0 8px;
   text-align: right;
   color: var(--text-faint);
+  -webkit-user-select: none;
   user-select: none;
   white-space: nowrap;
   border-right: 1px solid var(--border);
@@ -1870,6 +1874,7 @@ kbd {
 .dv-table .sign {
   width: 18px;
   text-align: center;
+  -webkit-user-select: none;
   user-select: none;
   color: var(--text-faint);
 }
@@ -1878,6 +1883,7 @@ kbd {
   padding-left: 8px;
   padding-right: 16px;
   white-space: pre;
+  -webkit-user-select: text;
   user-select: text;
 }
 
@@ -2095,6 +2101,7 @@ td.empty {
 .modal-body {
   padding: 8px 18px 4px;
   overflow: auto;
+  -webkit-user-select: text;
   user-select: text;
 }
 
@@ -3432,6 +3439,7 @@ body:not(.resizing):not(.resizing-v):not(.ref-dragging) .col-resize:hover::after
   overflow: auto;
   padding: 22px 28px 30px;
   position: relative;
+  -webkit-user-select: text;
   user-select: text;
 }
 
@@ -4168,6 +4176,7 @@ body:not(.resizing):not(.resizing-v):not(.ref-dragging) .resizer:hover::after,
   border-radius: 7px;
   color: var(--text-dim);
   cursor: pointer;
+  -webkit-user-select: none;
   user-select: none;
 }
 
@@ -6458,6 +6467,7 @@ html[data-mode='light'] .toast {
 
 
 .sel {
+  -webkit-user-select: text;
   user-select: text;
 }
 
@@ -6599,6 +6609,8 @@ body.ref-dragging .g-row:hover:not(.drop-here):not(.selected) {
    quiet icon buttons that light up on hover. docs/DESIGN.md has the rules. */
 
 :root {
+  /* the top bar of every card (view tabs, repository tabs, the details' header) */
+  --bar-h: 35px;
   --card-radius: 8px;
   --gap: 6px;
   --radius: 5px;
@@ -6870,7 +6882,7 @@ body:not(.resizing):not(.resizing-v):not(.ref-dragging) .workbench .resizer:hove
 
 .activity {
   flex: none;
-  height: 36px;
+  height: var(--bar-h);
   display: flex;
   align-items: stretch;
   background: var(--bg-elev2);
@@ -7018,7 +7030,7 @@ body:not(.resizing):not(.resizing-v):not(.ref-dragging) .workbench .resizer:hove
 
 .rtabs {
   flex: none;
-  height: 35px;
+  height: var(--bar-h);
   display: flex;
   align-items: stretch;
   position: relative;
@@ -7674,6 +7686,7 @@ body:not(.resizing):not(.resizing-v):not(.ref-dragging) .workbench .resizer:hove
   margin: 8px 0 6px;
   font: 600 22px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
   letter-spacing: 0.12em;
+  -webkit-user-select: all;
   user-select: all;
 }
 
@@ -8105,4 +8118,50 @@ body.repo-dragging .hm-coll:hover:not(.drop-here):not(.on) {
   border-top: 1px solid var(--border);
   font-size: 11.5px;
   color: var(--text-faint);
+}
+
+/* ---------------------------------------------------------------- the cards' top bars line up */
+
+/* The details' header is as tall as the tab strip beside it, with its line at the same height. */
+.detail-card .panel-header {
+  height: var(--bar-h);
+  min-height: 0;
+  padding: 0 8px 0 14px;
+}
+
+.detail-card .ph-title,
+.detail-card .ph-row {
+  flex-wrap: nowrap;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.detail-card .ph-title {
+  flex: 1;
+  overflow: hidden;
+}
+
+.detail-card .ph-title .branch-chip {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: inline-block;
+  max-width: 100%;
+}
+
+.detail-card .ph-title .branch-chip .icon {
+  vertical-align: -1px;
+  margin-right: 3px;
+}
+
+.detail-card .ph-row .sha-chip {
+  flex: none;
+}
+
+/* While something is being dragged, nothing on the page is selectable (lib/pointerDrag.js). */
+body.drag-active,
+body.drag-active * {
+  -webkit-user-select: none !important;
+  user-select: none !important;
 }

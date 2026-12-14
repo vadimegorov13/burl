@@ -16,6 +16,7 @@ Burl looks like a current code editor (VS Code's "Modern" themes): a calm window
 ```
 
 - **One background** (`--bg-deep`) for the window, the title bar and the status bar. Everything you work in sits on it as a **card**: 1px `--border`, 8px corners, 6px apart. The gaps are the resize handles.
+- **The cards' top bars line up**: the side card's view tabs, the repository tabs and the details' header are all `--bar-h` (35px) tall, so their lines run across the window as one. The details' header stays on one line (a long branch name ends in …).
 - **The same cards in every view.** `ui/src/components/Frame.jsx` draws the side card, the main card and (in a repository) the details card, so the gaps and widths never change when you move between Repositories, Radar and a repository. The side card's width is shared by all three.
 - **Title bar**: the window buttons (macOS; Windows and Linux keep their own frame), Back and Forward through the places you've been (⌘[ ⌘], Alt+← → elsewhere), the **command centre** in the middle (it opens the palette, ⌘P / Ctrl+P, and shows the repository and branch), then your account and Settings. Nothing in it applies to one view only.
 - **Side card**: a strip of view tabs on top (Repositories, Radar, Graph; ⌥⌘1–3), the view's title with its actions on hover, then the view's own lists. Section headers are title case and bold, with a chevron, like "Open Editors". It is always there: it can be resized but not hidden.

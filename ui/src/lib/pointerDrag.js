@@ -160,6 +160,9 @@ export function installPointerDrag(root, options) {
   const onBlur = () => (drag ? stop(true) : (pending = null));
   const onScroll = () => drag && update();
   const onNativeDrag = (e) => (pending || drag) && e.preventDefault();
+  // Pressing on something you can drag and moving must never select text (or a word,
+  // on a double-click): the press belongs to the drag.
+  const onSelectStart = (e) => (pending || drag) && e.preventDefault();
 
   function swallowNextClick() {
     swallowClick = true;
@@ -178,7 +181,9 @@ export function installPointerDrag(root, options) {
     hint.className = `${o.imageClass}-hint`;
     img.append(label, hint);
     document.body.appendChild(img);
-    document.body.classList.add(o.bodyClass);
+    document.body.classList.add(o.bodyClass, 'drag-active');
+    const sel = window.getSelection && window.getSelection();
+    if (sel && !sel.isCollapsed) sel.removeAllRanges();
     drag = { ...pending, point: { x: e.clientX, y: e.clientY }, img, hint, target: null, marked: new Set(), springKey: null, springTimer: 0, hintKey: null };
     pending = null;
     place();
@@ -288,7 +293,7 @@ export function installPointerDrag(root, options) {
     clearTimeout(drag.springTimer);
     for (const el of drag.marked) el.classList.remove(o.targetClass, o.sourceClass);
     drag.img.remove();
-    document.body.classList.remove(o.bodyClass);
+    document.body.classList.remove(o.bodyClass, 'drag-active');
     drag = null;
   }
 
@@ -309,6 +314,7 @@ export function installPointerDrag(root, options) {
   window.addEventListener('contextmenu', onContext, true);
   window.addEventListener('blur', onBlur);
   window.addEventListener('dragstart', onNativeDrag, true);
+  document.addEventListener('selectstart', onSelectStart, true);
   document.addEventListener('scroll', onScroll, true);
 
   const uninstall = () => {
@@ -323,6 +329,7 @@ export function installPointerDrag(root, options) {
     window.removeEventListener('contextmenu', onContext, true);
     window.removeEventListener('blur', onBlur);
     window.removeEventListener('dragstart', onNativeDrag, true);
+    document.removeEventListener('selectstart', onSelectStart, true);
     document.removeEventListener('scroll', onScroll, true);
   };
   uninstall.dragging = () => !!drag;
