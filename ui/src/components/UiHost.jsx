@@ -4,6 +4,7 @@ import { Popover, MenuList } from './Dropdown.jsx';
 import { app } from '../api.js';
 import { Icon, Spinner } from './common.jsx';
 import { remembersIt } from '../platform.js';
+import { AccountChoice } from './Accounts.jsx';
 
 function useAutofocus() {
   const ref = useRef(null);
@@ -314,7 +315,22 @@ function hostOf(url) {
   }
 }
 
+// Several accounts could sign in: pick one (answered as "@account:<id>"), or type a login by hand.
 function AskpassModal({ m }) {
+  const [manual, setManual] = useState(false);
+  if (m.accounts && m.accounts.length && !manual) {
+    const host = (/'([^']+)'/.exec(m.prompt) || [])[1];
+    const name = host ? hostOf(host) : 'the server';
+    return (
+      <ModalShell title={`Which account for ${name}?`} onCancel={() => closeModal(m.id, null)} wide footer={<button className="btn" onClick={() => closeModal(m.id, null)}>Cancel</button>}>
+        <AccountChoice host={name} accounts={m.accounts} onPick={(a) => closeModal(m.id, `@account:${a.id}`)} onManual={() => setManual(true)} />
+      </ModalShell>
+    );
+  }
+  return <AskpassInput m={m} />;
+}
+
+function AskpassInput({ m }) {
   const info = describePrompt(m.prompt);
   const [value, setValue] = useState('');
   const ref = useAutofocus();

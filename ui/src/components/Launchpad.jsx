@@ -3,7 +3,9 @@ import { git, app, on, popupMenu } from '../api.js';
 import { ui } from '../ui.js';
 import { basename } from '../lib/format.js';
 import { Icon, Spinner } from './common.jsx';
-import { Popover, SearchList } from './Dropdown.jsx';
+import { Popover, SearchList, Select } from './Dropdown.jsx';
+import { HostIcon } from './Accounts.jsx';
+import { hostLabel, kindInfo, forAccount, remoteKey, itemKey } from '../lib/accounts.js';
 
 const TABS = [
   { id: 'prs', label: 'My pull requests' },
@@ -43,7 +45,7 @@ function StatusBadge({ item }) {
   );
 }
 
-export default function Launchpad({ settings, update, gh, onOpenPath, onSignIn, lp: lpState = {}, onRefresh = () => {} }) {
+export default function Launchpad({ settings, update, accounts, onOpenPath, onSignIn, lp: lpState = {}, onRefresh = () => {} }) {
   const [tab, setTab] = useState(settings.launchpadTab || 'prs');
   const data = lpState.data || null;
   const error = lpState.error || null;
@@ -55,7 +57,10 @@ export default function Launchpad({ settings, update, gh, onOpenPath, onSignIn, 
   const [repoAnchor, setRepoAnchor] = useState(null);
   const repoBtn = useRef(null);
   const lp = settings.launchpad || { pinned: [], snoozed: {} };
-  const signedIn = !!(gh && gh.signedIn);
+  const accountList = (accounts && accounts.accounts) || [];
+  const signedIn = accountList.length > 0;
+  const several = accountList.length > 1;
+  const accountId = several && accountList.some((a) => a.id === settings.launchpadAccount) ? settings.launchpadAccount : null;
 
   const known = useMemo(
     () => [
@@ -64,7 +69,7 @@ export default function Launchpad({ settings, update, gh, onOpenPath, onSignIn, 
     [settings.tabs, settings.favorites, settings.recent, settings.library],
   );
 
-  // GitHub data is loaded (and kept fresh) by the app so the rail badge works;
+  // Pull requests and issues are loaded (and kept fresh) by the app so the rail badge works;
   // here we refresh it on open and load uncommitted-work summaries.
   const load = useCallback(async () => {
     onRefresh();
@@ -79,11 +84,17 @@ export default function Launchpad({ settings, update, gh, onOpenPath, onSignIn, 
   }, [load]);
   useEffect(() => on('window:focus', () => git.summaries(known).then(setSummaries).catch(() => {})), [known.join('\n')]); // eslint-disable-line
 
-  const localBySlug = useMemo(() => {
+  // Local clones by "host/owner/repo", to open a row's repository (any host) or check out a GitHub pull request.
+  const localByKey = useMemo(() => {
     const m = new Map();
-    for (const s of summaries) if (s && s.slug && !m.has(s.slug.toLowerCase())) m.set(s.slug.toLowerCase(), s.path);
+    for (const s of summaries) {
+      if (!s) continue;
+      for (const k of [s.slug && `github.com/${s.slug.toLowerCase()}`, s.remote && remoteKey(s.remote)]) if (k && !m.has(k)) m.set(k, s.path);
+    }
     return m;
   }, [summaries]);
+  const localFor = (it) => it.localPath || (it.repo ? localByKey.get(itemKey(it)) : null);
+  const canCheckout = (it) => it.kind === 'pr' && (!it.hostKind || it.hostKind === 'github') && it.branch;
 
   const wips = useMemo(
     () =>
@@ -105,8 +116,9 @@ export default function Launchpad({ settings, update, gh, onOpenPath, onSignIn, 
   const isSnoozed = (id) => Object.prototype.hasOwnProperty.call(lp.snoozed || {}, id) && (lp.snoozed[id] === 0 || lp.snoozed[id] > now);
   const isPinned = (id) => (lp.pinned || []).includes(id);
 
-  const prs = (data && data.prs) || [];
-  const issues = (data && data.issues) || [];
+  const prs = forAccount((data && data.prs) || [], accountId);
+  const issues = forAccount((data && data.issues) || [], accountId);
+  const errors = ((data && data.errors) || []).filter((e) => !accountId || e.accountId === accountId);
   const everything = [...prs, ...issues, ...wips];
   const pools = {
     prs: prs.filter((i) => !isSnoozed(i.id)),
@@ -150,7 +162,7 @@ export default function Launchpad({ settings, update, gh, onOpenPath, onSignIn, 
   };
 
   const checkoutPr = async (item) => {
-    const local = localBySlug.get(item.repo.toLowerCase());
+    const local = localFor(item);
     if (!local) return;
     const prog = ui.progress(`Checking out #${item.number}…`);
     try {
@@ -165,10 +177,10 @@ export default function Launchpad({ settings, update, gh, onOpenPath, onSignIn, 
 
   const rowMenu = async (item, e) => {
     if (e) e.preventDefault();
-    const local = item.localPath || (item.repo && localBySlug.get(item.repo.toLowerCase()));
+    const local = localFor(item);
     const id = await popupMenu([
-      ...(item.url ? [{ id: 'open', label: 'Open on GitHub', icon: 'external' }, { id: 'copy', label: 'Copy link', icon: 'link' }] : []),
-      ...(item.kind === 'pr' && local ? [{ id: 'checkout', label: `Check out ${item.branch}`, icon: 'branch' }] : []),
+      ...(item.url ? [{ id: 'open', label: `Open on ${hostLabel(item.hostKind || 'github', item.host)}`, icon: 'external' }, { id: 'copy', label: 'Copy link', icon: 'link' }] : []),
+      ...(canCheckout(item) && local ? [{ id: 'checkout', label: `Check out ${item.branch}`, icon: 'branch' }] : []),
       ...(local ? [{ id: 'repo', label: `Open ${basename(local)} in Burl`, icon: 'folder' }] : []),
       { type: 'separator' },
       { id: 'pin', label: isPinned(item.id) ? 'Unpin' : 'Pin to top', icon: 'pin' },
@@ -250,15 +262,29 @@ export default function Launchpad({ settings, update, gh, onOpenPath, onSignIn, 
               />
             </Popover>
           )}
+          {several && (
+            <Select
+              value={accountId || '__all'}
+              width={240}
+              onChange={(v) => update({ launchpadAccount: v === '__all' ? null : v })}
+              options={[
+                { value: '__all', label: 'All accounts', icon: 'user' },
+                ...accountList.map((a) => ({ value: a.id, label: `${a.login} · ${a.site}`, img: a.avatarUrl || undefined, icon: a.avatarUrl ? undefined : kindInfo(a.kind).icon })),
+              ]}
+            />
+          )}
         </div>
 
         {needsLogin ? (
           <div className="lp-empty">
-            <Icon name="github" size={30} />
-            <h2>Connect GitHub</h2>
-            <p>Sign in to see the pull requests and issues you’re involved in, across all your repositories.</p>
+            <Icon name="user" size={30} />
+            <h2>Add an account</h2>
+            <p>
+              Add your account on GitHub, GitLab, Bitbucket, Gitea, Codeberg or Azure DevOps to see the pull requests, merge requests and issues
+              you’re involved in, across all your repositories. Several accounts work too.
+            </p>
             <button className="btn primary" onClick={onSignIn}>
-              Sign in to GitHub
+              Add an account
             </button>
           </div>
         ) : (
@@ -279,11 +305,17 @@ export default function Launchpad({ settings, update, gh, onOpenPath, onSignIn, 
                 <Icon name="alert" size={14} /> {error.message}
               </div>
             )}
+            {(tab === 'prs' || tab === 'issues' || tab === 'all') &&
+              errors.map((e) => (
+                <div key={e.accountId} className="lp-error">
+                  <HostIcon kind={e.kind} size={14} /> <b>{e.login}</b>: {e.message}
+                </div>
+              ))}
             {!loading && items.length === 0 && (
               <div className="lp-none">{tab === 'snoozed' ? 'Nothing snoozed.' : tab === 'wips' ? 'No uncommitted work in your repositories.' : 'Nothing here. Nice.'}</div>
             )}
             {items.map((it) => {
-              const local = it.localPath || (it.repo && localBySlug.get(String(it.repo).toLowerCase()));
+              const local = localFor(it);
               return (
                 <div key={it.id} className={`lp-row${isPinned(it.id) ? ' pinned' : ''}`} onDoubleClick={() => activate(it)} onContextMenu={(e) => rowMenu(it, e)}>
                   <button className={`lp-c-pin icon-btn${isPinned(it.id) ? ' on' : ''}`} title={isPinned(it.id) ? 'Unpin' : 'Pin to top'} onClick={() => togglePin(it.id)}>
@@ -323,11 +355,17 @@ export default function Launchpad({ settings, update, gh, onOpenPath, onSignIn, 
                         </>
                       ) : (
                         <>
+                          {it.hostKind && (
+                            <span className="lp-acct" title={`From ${it.accountLogin} on ${it.host}`}>
+                              <HostIcon kind={it.hostKind} size={11} />
+                              {several && it.accountLogin}
+                            </span>
+                          )}
                           {it.avatarUrl && <img className="lp-avatar" src={it.avatarUrl} alt="" />}
                           <span className="lp-repo">
                             <Icon name={it.kind === 'pr' ? 'pullRequest' : 'issue'} size={11} /> {it.repo} #{it.number}
                           </span>
-                          {it.kind === 'pr' && (
+                          {it.kind === 'pr' && it.branch && (
                             <span className="lp-branch" title={`${it.branch} → ${it.base}`}>
                               {it.branch} → {it.base}
                             </span>
@@ -340,7 +378,7 @@ export default function Launchpad({ settings, update, gh, onOpenPath, onSignIn, 
                                 {ROLE_LABEL[r]}
                               </span>
                             ))}
-                          {it.kind === 'pr' && (
+                          {it.kind === 'pr' && it.additions != null && (
                             <span className="lp-diff">
                               <span className="add">+{it.additions}</span> <span className="del">−{it.deletions}</span>
                             </span>
@@ -362,7 +400,7 @@ export default function Launchpad({ settings, update, gh, onOpenPath, onSignIn, 
                   <span className="lp-c-updated">
                     {it.updatedAt ? ago(it.updatedAt) : ''}
                     <span className="lp-actions">
-                      {it.kind === 'pr' && local && (
+                      {canCheckout(it) && local && (
                         <button className="btn btn-xs" onClick={() => checkoutPr(it)} title={`Check out ${it.branch} in ${basename(local)}`}>
                           <Icon name="branch" size={11} /> Checkout
                         </button>
@@ -373,7 +411,7 @@ export default function Launchpad({ settings, update, gh, onOpenPath, onSignIn, 
                         </button>
                       )}
                       {it.url && (
-                        <button className="icon-btn" title="Open on GitHub" onClick={() => app.openExternal(it.url)}>
+                        <button className="icon-btn" title={`Open on ${hostLabel(it.hostKind || 'github', it.host)}`} onClick={() => app.openExternal(it.url)}>
                           <Icon name="external" size={13} />
                         </button>
                       )}

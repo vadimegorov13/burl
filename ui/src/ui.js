@@ -89,7 +89,8 @@ export const ui = {
   /** choices: [{ id, label, primary?, danger? }] → id or null */
   choose: (spec) => openModal({ type: 'choose', ...spec }),
   clone: (spec) => openModal({ type: 'clone', ...spec }),
-  askpass: (prompt) => openModal({ type: 'askpass', prompt }),
+  /** accounts: when several accounts could answer, they're offered first (reply "@account:<id>"). */
+  askpass: (prompt, accounts) => openModal({ type: 'askpass', prompt, accounts }),
   /** A dialog of your own: Component gets props plus close(value); resolves with that value. */
   custom: (Component, props = {}) => openModal({ type: 'custom', Component, props }),
   error: (title, err) =>

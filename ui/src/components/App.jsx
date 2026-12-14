@@ -468,14 +468,14 @@ function normalize(s) {
 export default function App() {
   const [settings, setSettings] = useState(null);
   const [home, setHome] = useState('');
-  const [gh, setGh] = useState(null);
+  const [accounts, setAccounts] = useState(null);
   const [prefs, setPrefs] = useState(null);
   const [palette, setPalette] = useState(false);
   const [scan, setScan] = useState(null);
   const [chooser, setChooser] = useState(null); // anchor rect while the + chooser is open
   const [lp, setLp] = useState({ data: null, loading: false, error: null });
   const settingsRef = useRef(null);
-  const ghRef = useRef(null);
+  const accountsRef = useRef(null);
   const plusRef = useRef(null);
   const saveTimer = useRef(null);
   const pending = useRef({});
@@ -484,12 +484,12 @@ export default function App() {
     app.appInfo().then((i) => setVersion(i.version)).catch(() => {});
   }, []);
 
-  const loadGh = useCallback(
+  const loadAccounts = useCallback(
     () =>
       app
-        .githubStatus()
-        .then((s) => ((ghRef.current = s), setGh(s)))
-        .catch(() => setGh({ signedIn: false })),
+        .accounts()
+        .then((s) => ((accountsRef.current = s), setAccounts(s)))
+        .catch(() => setAccounts({ accounts: [] })),
     [],
   );
 
@@ -520,34 +520,34 @@ export default function App() {
       setHome(h);
       if (n.view !== s.view || n.activeTab !== s.activeTab) app.updateSettings({ view: n.view, activeTab: n.activeTab });
     });
-    loadGh();
-    return on('github:changed', () => {
-      loadGh();
+    loadAccounts();
+    return on('accounts:changed', () => {
+      loadAccounts();
       clearAvatars();
     });
-  }, [loadGh]);
+  }, [loadAccounts]);
 
   // Launchpad data lives here so the rail badge stays current.
   const refreshLaunchpad = useCallback(async () => {
-    if (!ghRef.current || !ghRef.current.signedIn) return;
+    if (!accountsRef.current || !accountsRef.current.accounts.length) return;
     setLp((s) => ({ ...s, loading: true }));
     try {
-      const data = await app.githubLaunchpad();
+      const data = await app.radar();
       setLp({ data, loading: false, error: null });
     } catch (e) {
       setLp((s) => ({ ...s, loading: false, error: e }));
     }
   }, []);
-  const signedIn = !!(gh && gh.signedIn);
+  const accountKey = accounts ? accounts.accounts.map((a) => a.id).join(',') : '';
   useEffect(() => {
-    if (!signedIn) {
+    if (!accountKey) {
       setLp({ data: null, loading: false, error: null });
       return undefined;
     }
     refreshLaunchpad();
     const t = setInterval(refreshLaunchpad, 10 * 60e3);
     return () => clearInterval(t);
-  }, [signedIn, refreshLaunchpad]);
+  }, [accountKey, refreshLaunchpad]);
 
   const setView = useCallback((view) => update({ view }), [update]);
 
@@ -743,8 +743,8 @@ export default function App() {
           if (s.view === 'repo') bus.emit('menu', id);
       }
     });
-    const offAsk = on('askpass:request', async ({ id, prompt }) => {
-      const value = await ui.askpass(prompt);
+    const offAsk = on('askpass:request', async ({ id, prompt, accounts: choices }) => {
+      const value = await ui.askpass(prompt, choices);
       window.burl.askpassReply(id, value);
     });
     const offAvatars = on('avatars:update', setAvatars);
@@ -913,7 +913,15 @@ export default function App() {
   };
 
   const status = repoStatus;
-  const account = gh && gh.signedIn && gh.user ? { label: `GitHub: @${gh.user.login}`, short: gh.user.login, avatarUrl: gh.user.avatarUrl } : null;
+  const accountList = (accounts && accounts.accounts) || [];
+  const firstAccount = accountList[0];
+  const account = firstAccount
+    ? {
+        label: accountList.length > 1 ? `Accounts: ${accountList.length} signed in` : `@${firstAccount.login} on ${firstAccount.site || firstAccount.host}`,
+        short: accountList.length > 1 ? `${firstAccount.login} +${accountList.length - 1}` : firstAccount.login,
+        avatarUrl: firstAccount.avatarUrl,
+      }
+    : null;
   const sideWidth = Math.max(170, Math.min(520, Number(settings.sidebarWidth) || 240));
   const terminalOn = !!(active && termState(active).open);
   const layout = [
@@ -961,7 +969,7 @@ export default function App() {
         layout={layout}
         account={account}
         onCommand={() => setPalette(true)}
-        onAccount={() => setPrefs('github')}
+        onAccount={() => setPrefs('accounts')}
         onSettings={() => setPrefs('general')}
       />
       <div className="workbench">
@@ -1005,7 +1013,7 @@ export default function App() {
               {repoTabs}
               <div className="app-body">
                 {view === 'launchpad' && (
-                  <Launchpad settings={settings} update={update} gh={gh} onOpenPath={openPath} onSignIn={() => setPrefs('github')} lp={lp} onRefresh={refreshLaunchpad} />
+                  <Launchpad settings={settings} update={update} accounts={accounts} onOpenPath={openPath} onSignIn={() => setPrefs('accounts')} lp={lp} onRefresh={refreshLaunchpad} />
                 )}
                 {view === 'repositories' && (
                   <Home
@@ -1031,7 +1039,7 @@ export default function App() {
         account={account}
         version={version}
         onRepoMenu={() => setView('repo')}
-        onAccount={() => setPrefs('github')}
+        onAccount={() => setPrefs('accounts')}
       />
       {chooser && (
         <Popover anchor={chooser} onClose={() => setChooser(null)} ignore={plusRef.current} className="picker-pop" width={360}>
@@ -1052,7 +1060,7 @@ export default function App() {
           />
         </Popover>
       )}
-      {prefs && <Preferences settings={settings} update={update} gh={gh} onGhChanged={loadGh} initialSection={prefs} onClose={() => setPrefs(null)} />}
+      {prefs && <Preferences settings={settings} update={update} accounts={accounts} onAccountsChanged={loadAccounts} initialSection={prefs} onClose={() => setPrefs(null)} />}
       {palette && <Palette settings={settings} nav={nav} onClose={() => setPalette(false)} />}
       {scan && (
         <ScanDialog
