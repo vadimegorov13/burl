@@ -1,0 +1,66 @@
+name: Bug report
+description: Something in Burl doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time. Please check the [open issues](https://github.com/vadimegorov13/burl/issues) first, and leave out anything private (repository names, tokens, email addresses) from text and screenshots.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What did you do, what did you expect, and what happened instead?
+      placeholder: |
+        1. Opened a repository with …
+        2. Dragged main onto feature/x and chose Rebase
+        3. Expected …, but …
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: How to make it happen again
+      description: The smallest steps that show it, if you know them. A tiny public repository that shows it helps a lot.
+  - type: input
+    id: version
+    attributes:
+      label: Burl version
+      description: Settings › General › About, or Help › About.
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: System
+      options:
+        - macOS
+        - Windows
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: os-version
+    attributes:
+      label: System version
+      description: For example macOS 26.1, Windows 11 24H2, Ubuntu 24.04 (GNOME, Wayland).
+    validations:
+      required: true
+  - type: input
+    id: git
+    attributes:
+      label: git version
+      description: The output of `git --version`.
+      placeholder: git version 2.50.1
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error messages or logs
+      description: Any error Burl showed, or output if you ran it from a terminal. Paste text rather than a screenshot where you can.
+      render: text
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Screenshots, the hosting service (GitHub, GitLab, …), unusual git settings (hooks, signing, LFS, submodules), the repository's size.
