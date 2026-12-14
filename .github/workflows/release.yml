@@ -26,8 +26,50 @@ defaults:
     shell: bash
 
 jobs:
+  # One draft release for the three builds to fill (parallel jobs that each
+  # look for a draft by tag can make two).
+  draft:
+    name: Draft release
+    runs-on: ubuntu-latest
+    outputs:
+      id: ${{ steps.draft.outputs.id }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BODY: |
+            Download Burl for your computer below:
+            - **macOS** (Apple silicon and Intel): `Burl_<version>_universal.dmg`
+            - **Windows**: `Burl_<version>_x64-setup.exe` (or the `.msi`)
+            - **Linux**: `.deb` (Debian, Ubuntu), `.rpm` (Fedora, openSUSE) or `.AppImage` (anywhere)
+
+            Burl uses your own git, so install git first if you don't have it.
+        run: |
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          tag="v$version"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "$tag" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match version $version in src-tauri/tauri.conf.json"
+            exit 1
+          fi
+          found=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq ".[] | select(.tag_name == \"$tag\") | \"\(.id) \(.draft)\"" | head -n 1)
+          if [ -n "$found" ]; then
+            read -r id draft <<< "$found"
+            if [ "$draft" != true ]; then
+              echo "::error::$tag is already published. Raise the version in src-tauri/tauri.conf.json, Cargo.toml and package.json."
+              exit 1
+            fi
+            echo "Adding to the draft release $tag ($id)"
+          else
+            id=$(gh api "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" -f name="Burl $version" -f body="$BODY" -F draft=true --jq .id)
+            echo "Made the draft release $tag ($id)"
+          fi
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
   build:
     name: ${{ matrix.name }}
+    needs: draft
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -73,12 +115,6 @@ jobs:
       - name: Install JavaScript tools
         run: npm ci
 
-      - name: The tag matches the app's version
-        if: github.ref_type == 'tag'
-        run: |
-          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
-          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::Tag $GITHUB_REF_NAME doesn't match version $version in src-tauri/tauri.conf.json"; exit 1; }
-
       # Signing only happens when its secrets exist; otherwise the build goes on without it.
       - name: Signing keys
         id: opts
@@ -112,16 +148,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
+          releaseId: ${{ needs.draft.outputs.id }}
+          # Only for the links in latest.json, so they still work once the draft is published.
           tagName: v__VERSION__
-          releaseName: Burl __VERSION__
-          releaseBody: |
-            Download Burl for your computer below:
-            - **macOS** (Apple silicon and Intel): `Burl_<version>_universal.dmg`
-            - **Windows**: `Burl_<version>_x64-setup.exe` (or the `.msi`)
-            - **Linux**: `.deb` (Debian, Ubuntu), `.rpm` (Fedora, openSUSE) or `.AppImage` (anywhere)
-
-            Burl uses your own git, so install git first if you don't have it.
-          releaseDraft: true
-          prerelease: false
           updaterJsonPreferNsis: true
           args: ${{ steps.opts.outputs.args }}
