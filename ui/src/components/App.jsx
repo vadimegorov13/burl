@@ -242,7 +242,7 @@ function StatusBar({ root, view, status, account, onRepoMenu, onAccount, version
           </StatusItem>
         )}
         <StatusItem icon="user" title="Accounts" onClick={onAccount}>
-          {account ? account.short : 'Sign in'}
+          {account ? account.short : 'Add an account'}
         </StatusItem>
         <StatusItem icon="heart" title="Burl is free and open source. Sponsor it on GitHub" onClick={() => app.openExternal('https://github.com/sponsors/vadimegorov13')}>
           Burl {version}
