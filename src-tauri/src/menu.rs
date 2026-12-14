@@ -5,8 +5,18 @@
 //! macOS gets the Burl menu (About, Settings, Services, Hide, Quit); Windows
 //! and Linux put Settings and Quit in File, and About and Check for Updates in Help.
 
+use std::sync::Mutex;
 use tauri::menu::{AboutMetadataBuilder, Menu, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::{AppHandle, Runtime};
+
+/// Every item's shortcut, `(id, accelerator)`. On Windows the web view gets the
+/// keys first (WebView2 doesn't pass them to the menu bar), so the interface
+/// matches them itself and sends the item back (`ui/src/shortcuts.js`).
+static SHORTCUTS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+pub fn shortcuts() -> Vec<(String, String)> {
+    SHORTCUTS.lock().unwrap().clone()
+}
 
 pub const SPONSOR_URL: &str = "https://github.com/sponsors/vadimegorov13";
 pub const ISSUES_URL: &str = "https://github.com/vadimegorov13/burl/issues/new/choose";
@@ -26,6 +36,9 @@ fn item<R: Runtime>(app: &AppHandle<R>, id: &str, text: &str, accel: Option<&str
     let mut b = MenuItemBuilder::with_id(id, text);
     if let Some(a) = accel {
         b = b.accelerator(a);
+        let mut list = SHORTCUTS.lock().unwrap();
+        list.retain(|(i, _)| i != id);
+        list.push((id.into(), a.into()));
     }
     b.build(app)
 }
@@ -63,10 +76,12 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             .item(&item(app, "quit", if cfg!(windows) { "Exit" } else { "Quit" }, Some("Ctrl+Q"))?)
             .build()?
     };
-    let edit = SubmenuBuilder::new(app, "Edit")
-        .undo()
-        .redo()
-        .separator()
+    // GTK can't do Undo and Redo from the menu (they'd only show, greyed out); the text fields still do.
+    let mut edit = SubmenuBuilder::new(app, "Edit");
+    if !cfg!(target_os = "linux") {
+        edit = edit.undo().redo().separator();
+    }
+    let edit = edit
         .cut()
         .copy()
         .paste()

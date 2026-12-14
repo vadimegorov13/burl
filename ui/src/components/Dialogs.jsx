@@ -3,6 +3,7 @@ import { git } from '../api.js';
 import { relativeTime, shortHash, formatDate } from '../lib/format.js';
 import { Avatar, Icon, Spinner } from './common.jsx';
 import { ModalShell } from './UiHost.jsx';
+import { isMod, keys } from '../platform.js';
 
 // ---------------------------------------------------------------- interactive rebase
 
@@ -60,7 +61,7 @@ export function RebaseDialog({ commits, branch, pushedCount, close }) {
   useEffect(() => {
     const onKey = (e) => {
       if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
-      if (e.metaKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      if (isMod(e) && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
         e.preventDefault();
         const to = cur + (e.key === 'ArrowUp' ? -1 : 1);
         move(cur, to);
@@ -103,7 +104,7 @@ export function RebaseDialog({ commits, branch, pushedCount, close }) {
       }
     >
       <p className="rb-help">
-        Oldest at the top; they’re replayed top to bottom. Drag to reorder (or ⌘↑ ⌘↓). Keys: {STEP.map((s) => `${s.key} ${s.label.toLowerCase()}`).join(' · ')}.
+        Oldest at the top; they’re replayed top to bottom. Drag to reorder (or {keys('⌘↑ ⌘↓')}). Keys: {STEP.map((s) => `${s.key} ${s.label.toLowerCase()}`).join(' · ')}.
       </p>
       <div className="rb-list" ref={listRef}>
         {rows.map((r, i) => {

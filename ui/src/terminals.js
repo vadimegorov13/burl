@@ -7,6 +7,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
 import { app, on } from './api.js';
+import { isMac, isWindows } from './platform.js';
 import { currentTheme, onThemeChange } from './theme.js';
 
 
@@ -109,11 +110,29 @@ export async function createSession(root, host) {
   try {
     fit.fit();
   } catch {}
-  // ⌘K clears, like Terminal.app
+  // ⌘K clears, like Terminal.app. On Windows and Linux, copy and paste work as in
+  // their own terminals: Ctrl+Shift+C / Ctrl+Shift+V, Ctrl+C copies a selection
+  // (otherwise it interrupts), and on Windows Ctrl+V pastes too.
   term.attachCustomKeyEventHandler((e) => {
-    if (e.type === 'keydown' && e.metaKey && (e.key === 'k' || e.key === 'K')) {
-      term.clear();
-      return false;
+    if (e.type !== 'keydown') return true;
+    const k = (e.key || '').toLowerCase();
+    const take = () => (e.preventDefault(), false);
+    if (isMac) {
+      if (e.metaKey && k === 'k') {
+        term.clear();
+        return take();
+      }
+      return true;
+    }
+    if (!e.ctrlKey || e.altKey || e.metaKey) return true;
+    if (k === 'c' && (e.shiftKey || term.hasSelection())) {
+      if (term.hasSelection()) app.copy(term.getSelection());
+      if (!e.shiftKey) term.clearSelection();
+      return take();
+    }
+    if (k === 'v' && (e.shiftKey || isWindows)) {
+      app.readClipboard().then((t) => t && term.paste(t), () => {});
+      return take();
     }
     return true;
   });

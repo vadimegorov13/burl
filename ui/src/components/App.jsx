@@ -15,6 +15,7 @@ import RepoChooser from './RepoChooser.jsx';
 import { setAvatars, clearAvatars } from '../avatars.js';
 import { disposeRoot as disposeTerminals } from '../terminals.js';
 import { applyTheme, resolveTheme } from '../theme.js';
+import { revealLabel } from '../platform.js';
 
 // ------------------------------------------------------------------ left rail
 
@@ -470,7 +471,7 @@ export default function App() {
         { id: 'others', label: 'Close other tabs', enabled: s.tabs.length > 1 },
         { type: 'separator' },
         { id: 'fav', label: fav ? 'Remove from favorites' : 'Add to favorites', icon: 'star' },
-        { id: 'finder', label: 'Show in Finder', icon: 'folder' },
+        { id: 'finder', label: revealLabel(), icon: 'folder' },
         { id: 'copy', label: 'Copy path', icon: 'copy' },
       ]);
       if (id === 'close') closeTab(t);

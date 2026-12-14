@@ -4,6 +4,7 @@ import { shortHash } from './lib/format.js';
 import { hostFor } from './lib/hosting.js';
 import { sourceFromKey, targetFromKey, canDrop, relationTarget, relationRefs, dropMenu, menuInfo, leafOf } from './lib/refDrop.js';
 import { RebaseDialog, ReflogDialog, SearchDialog } from './components/Dialogs.jsx';
+import { revealLabel } from './platform.js';
 
 // ------------------------------------------------------------ undo journal
 // What Burl itself did to each repository, newest last, with how to undo it.
@@ -1190,7 +1191,7 @@ export function createActions(getCtx) {
       { id: 'blame', label: 'Blame', icon: 'user', enabled: file.status !== '?' && file.status !== 'D' },
       { type: 'separator' },
       { id: 'open', label: 'Open file', enabled: file.status !== 'D' },
-      { id: 'reveal', label: 'Show in Finder', enabled: file.status !== 'D' },
+      { id: 'reveal', label: revealLabel(), enabled: file.status !== 'D' },
       { id: 'copy', label: 'Copy path' },
     );
     if (file.status === '?') {
@@ -1457,7 +1458,7 @@ export function createActions(getCtx) {
   async function worktreeMenu(w) {
     const id = await popupMenu([
       { id: 'open', label: 'Open in a new tab', icon: 'folder' },
-      { id: 'finder', label: 'Show in Finder' },
+      { id: 'finder', label: revealLabel() },
       { id: 'copy', label: 'Copy path', icon: 'copy' },
       { type: 'separator' },
       { id: 'remove', label: 'Remove worktree…', icon: 'trash', danger: true, enabled: !w.current },
@@ -1480,7 +1481,7 @@ export function createActions(getCtx) {
       { id: 'update', label: sub.state === 'uninitialized' ? 'Download (initialize)' : 'Update to the recorded commit', icon: 'download' },
       { id: 'remote', label: 'Update to the latest on its branch', icon: 'pull' },
       { type: 'separator' },
-      { id: 'finder', label: 'Show in Finder', enabled: sub.state !== 'uninitialized' },
+      { id: 'finder', label: revealLabel(), enabled: sub.state !== 'uninitialized' },
       { id: 'copy', label: 'Copy URL', enabled: !!sub.url },
     ]);
     if (id === 'open') return ctx().openPath(sub.abs);

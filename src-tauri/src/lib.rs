@@ -535,6 +535,11 @@ fn app_op(app: &AppHandle, st: &AppState, op: &str, a: Args) -> Res {
             Ok(Value::Null)
         }
         "checkForUpdates" => updates::check(app).map_err(err),
+        "menuShortcuts" => Ok(json!(menu::shortcuts().into_iter().map(|(id, accel)| json!({ "id": id, "accel": accel })).collect::<Vec<_>>())),
+        "menuCommand" => {
+            menu_event(app, &a.s(0)?, true);
+            Ok(Value::Null)
+        }
         "installUpdate" => updates::install(app).map_err(err),
         _ => Err(err(format!("Unknown app operation: {op}"))),
     }
@@ -618,7 +623,19 @@ fn ask_user(app: &AppHandle, prompt: String) -> Option<String> {
 // ---------------------------------------------------------------- menu
 
 /// Menu items Burl handles itself; everything else goes to the window as a `menu` event.
-fn menu_event(app: &AppHandle, id: &str) {
+/// `typed`: the interface matched the item's shortcut itself (Windows, see menu.rs);
+/// if the menu bar saw the same keys, the second of the two is dropped.
+fn menu_event(app: &AppHandle, id: &str, typed: bool) {
+    static LAST: Mutex<Option<(String, bool, std::time::Instant)>> = Mutex::new(None);
+    {
+        let mut last = LAST.lock().unwrap();
+        if let Some((i, t, at)) = last.as_ref() {
+            if i == id && *t != typed && at.elapsed() < Duration::from_millis(150) {
+                return;
+            }
+        }
+        *last = Some((id.to_string(), typed, std::time::Instant::now()));
+    }
     match id {
         "devtools" => {
             #[cfg(debug_assertions)]
@@ -820,7 +837,7 @@ pub fn run() {
                 Err(e) => eprintln!("askpass relay unavailable: {e}"),
             }
             app.set_menu(menu::build(&handle)?)?;
-            app.on_menu_event(|app, event| menu_event(app, event.id().0.as_str()));
+            app.on_menu_event(|app, event| menu_event(app, event.id().0.as_str(), false));
             create_window(&handle)?;
             #[cfg(all(feature = "harness", unix))]
             harness::start(handle.clone());
