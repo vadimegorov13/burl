@@ -59,3 +59,7 @@ Burl looks like a current code editor (VS Code's "Modern" themes): a calm window
 ## On other systems
 
 On Windows and Linux the system draws the window frame, so the title bar starts with Back and Forward and shortcuts read Ctrl+ instead of ⌘. Nothing in the shell assumes a Mac.
+
+## Shortcuts
+
+Every menu item's shortcut can be changed in Settings › Shortcuts: click it, press the new keys. The menu is built from the choices (`menu.rs`; the `shortcuts` setting holds only what differs, `""` for none), and the hints, the command palette and the Windows and Linux key matcher read the same list, so a change shows everywhere at once. While keys are being pressed the menu is rebuilt without shortcuts, so nothing runs. The system's own keys (Copy, Undo, Quit and so on) are refused, a clash names the other item and asks before moving the keys, and Backspace removes a shortcut.

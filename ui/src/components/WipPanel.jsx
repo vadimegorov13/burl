@@ -228,7 +228,7 @@ export default function WipPanel({ root, snap, actions, diffSpec, openDiff, comm
 
   const doCommit = async () => {
     if (!canCommit) {
-      if (!staged.length && unstaged.length && !amend) ui.toast(`Stage some changes first (${keys('⇧⌘A')} stages everything).`);
+      if (!staged.length && unstaged.length && !amend) ui.toast(`Stage some changes first${keys('⇧⌘A') ? ` (${keys('⇧⌘A')} stages everything)` : ''}.`);
       return;
     }
     setCommitting(true);

@@ -738,7 +738,7 @@ export default function Graph({ scrollKey, snap, layout, refMap, selection, onSe
             <input
               ref={searchRef}
               value={query}
-              placeholder={`Search  ${keys('⌘F')}`}
+              placeholder={`Search${keys('⌘F') ? `  ${keys('⌘F')}` : ''}`}
               spellCheck={false}
               onChange={(e) => {
                 setQuery(e.target.value);

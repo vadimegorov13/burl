@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 
 import { app } from '../api.js';
 import { ui } from '../ui.js';
 import { Icon } from './common.jsx';
-import { isMac, keys, terminalLabel } from '../platform.js';
+import { isMac, keys, terminalLabel, inBrackets } from '../platform.js';
 import {
   subscribe,
   getVersion,
@@ -123,7 +123,7 @@ export default function TerminalPanel({ root, height, setHeight }) {
           ))}
           <button
             className="icon-btn term-add"
-            title={`New terminal (${keys('⌃⇧`')})`}
+            title={`New terminal${inBrackets('⌃⇧`')}`}
             onClick={() => createSession(root, hostRef.current).catch((e) => ui.error('Couldn’t start a terminal', e))}
           >
             <Icon name="plus" size={13} />
@@ -136,7 +136,7 @@ export default function TerminalPanel({ root, height, setHeight }) {
         <button className="icon-btn" title={terminalLabel()} onClick={() => app.openTerminal(root)}>
           <Icon name="external" size={13} />
         </button>
-        <button className="icon-btn" title={`Hide terminal (${keys('⌃`')})`} onClick={() => setOpen(root, false)}>
+        <button className="icon-btn" title={`Hide terminal${inBrackets('⌃`')}`} onClick={() => setOpen(root, false)}>
           <Icon name="chevronDown" size={14} />
         </button>
       </div>

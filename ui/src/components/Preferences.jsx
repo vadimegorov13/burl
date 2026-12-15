@@ -3,11 +3,13 @@ import { app, git } from '../api.js';
 import { ui } from '../ui.js';
 import { current } from '../current.js';
 import AccountsSettings from './Accounts.jsx';
+import ShortcutSettings from './ShortcutSettings.jsx';
+import { shortcutsPaused } from '../shortcutStore.js';
 import { Icon, Spinner } from './common.jsx';
 import { Select, Toggle } from './Dropdown.jsx';
 import { COLUMN_DEFS, DEFAULT_COLUMNS, resolveColumns } from '../lib/columns.js';
 import { THEMES, ACCENTS, derive, findTheme, currentTheme } from '../theme.js';
-import { fileManager, isMac, isWindows, keys, systemName } from '../platform.js';
+import { isMac, isWindows, keys, systemName } from '../platform.js';
 
 const SECTIONS = [
   { id: 'appearance', label: 'Appearance', icon: 'edit' },
@@ -21,42 +23,6 @@ const SECTIONS = [
 // How GPG asks for a passphrase on each system.
 const PINENTRY = () =>
   isMac ? 'pinentry-mac (brew install pinentry-mac)' : isWindows ? 'Gpg4win’s pinentry (gpg4win.org)' : 'your desktop’s pinentry (for example pinentry-gnome3)';
-
-// Written the Mac way; keys() shows them as Ctrl+… on Windows and Linux.
-const SHORTCUTS = [
-  ['⌘P', 'Command palette'],
-  ['⌘,', 'Settings'],
-  ['⌥⌘1 · ⌥⌘2 · ⌥⌘3', 'Repositories · Radar · Graph'],
-  ['⌘T', 'Open a repository in a new tab'],
-  ['⌘O · ⇧⌘O · ⌥⌘N', 'Open · clone · create repository'],
-  ['⌥⌘O', 'Scan a folder for repositories'],
-  ['⌘T · ⌘W', 'New tab · close tab'],
-  ['⌘1 … ⌘9', 'Switch to tab'],
-  ['⌃⌘1 … ⌃⌘9', 'Open favorite repository'],
-  ['⌃Tab · ⌃⇧Tab', 'Next / previous tab'],
-  ['⌘F', 'Find in the loaded commits'],
-  ['⇧⌘G', 'Search all history (message, author, changed code, file)'],
-  ['⌥⌘Z', 'Undo the last git action'],
-  ['⇧⌘Y', 'Undo history (reflog)'],
-  ['↑ ↓', 'Move through commits'],
-  ['⌘-click · ⇧-click · ⇧↑↓', 'Select several commits (add · range · extend)'],
-  ['Esc', 'Clear a multi-commit selection'],
-  ['⇧⌘H', 'Jump to HEAD'],
-  ['⇧⌘W', 'Show working changes'],
-  ['⇧⌘A', 'Stage all changes'],
-  ['⌘↩', 'Commit'],
-  ['⇧⌘F · ⇧⌘L · ⇧⌘P', 'Fetch · pull · push'],
-  ['⌘B', 'New branch'],
-  ['⇧⌘S · ⌥⇧⌘S', 'Stash · pop'],
-  ['⌃` · ⌃⇧`', 'Toggle terminal · new terminal'],
-  ['⇧⌘E · ⌥⌘T · ⌥⌘F', () => `Open in editor · ${isMac ? 'Terminal.app' : 'a terminal window'} · ${fileManager()}`],
-  ['⇧⌘J', 'Show or hide details'],
-  ['⇧⌘U', 'Git output: what Burl asked git to do'],
-  ['⌘R', 'Refresh'],
-  ['Esc', 'Close diff / dialog'],
-  ['p r s f e d', 'Interactive rebase: pick · reword · squash · fixup · edit · drop'],
-  ['⌘0 · ⌘= · ⌘-', 'Actual size · zoom in · zoom out'],
-];
 
 // ---------------------------------------------------------------- git
 
@@ -452,7 +418,8 @@ export default function Preferences({ settings, update, accounts, onAccountsChan
   useEffect(() => {
     app.editors().then(setEditors).catch(() => {});
     const onKey = (e) => {
-      if (e.key === 'Escape' && !document.querySelector('.popover')) {
+      // Esc while a new shortcut is being pressed cancels that, not Settings
+      if (e.key === 'Escape' && !document.querySelector('.popover') && !shortcutsPaused()) {
         e.preventDefault();
         onClose();
       }
@@ -507,7 +474,7 @@ export default function Preferences({ settings, update, accounts, onAccountsChan
                   width={260}
                 />
               </Row>
-              <Row label="Editor / IDE" hint={`The Editor button and ${keys('⇧⌘E')} open repositories here. Files you open from a diff use it too.`}>
+              <Row label="Editor / IDE" hint={`The Editor button${keys('⇧⌘E') ? ` and ${keys('⇧⌘E')}` : ''} open${keys('⇧⌘E') ? '' : 's'} repositories here. Files you open from a diff use it too.`}>
                 <Select
                   value={settings.editor || 'default'}
                   width={240}
@@ -587,19 +554,7 @@ export default function Preferences({ settings, update, accounts, onAccountsChan
             </>
           )}
 
-          {section === 'shortcuts' && (
-            <>
-              <h2>Keyboard shortcuts</h2>
-              <div className="shortcuts">
-                {SHORTCUTS.map(([k, d]) => (
-                  <div key={k} className="shortcut">
-                    <kbd>{keys(k)}</kbd>
-                    <span>{typeof d === 'function' ? d() : d}</span>
-                  </div>
-                ))}
-              </div>
-            </>
-          )}
+          {section === 'shortcuts' && <ShortcutSettings />}
         </div>
       </div>
     </div>

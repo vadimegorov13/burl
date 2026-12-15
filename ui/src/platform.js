@@ -52,8 +52,41 @@ const NAMES = { '↩': 'Enter', '⌫': 'Backspace', '⌦': 'Delete', '⎋': 'Esc
  * Mac and becomes 'Ctrl+Shift+P' elsewhere. Text around the keys is kept, so
  * '⌥⌘1 · ⌥⌘2' and '⌘-click' work too. ⌘ and ⌃ are both Ctrl there; when a
  * shortcut uses both (the favorites, ⌃⌘1–9), the ⌃ becomes Shift, as in the menus.
+ * A hint that is one of Burl's shortcuts shows the one chosen in Settings instead
+ * (nothing, if it was removed).
  */
 export function keys(s, on = os) {
+  const out = toSystem(s, on);
+  return hints && on === os && out ? remap(String(out)) : out;
+}
+
+// The shortcuts changed in Settings: the hint for a shortcut Burl ships with,
+// as this system writes it, to the one chosen now ('' for none). Set by shortcutStore.js.
+let hints = null;
+export function setHintMap(map) {
+  hints = map && map.size ? map : null;
+}
+
+function remap(s) {
+  if (hints.has(s)) return hints.get(s);
+  if (!s.includes(' · ')) return s;
+  return s
+    .split(' · ')
+    .map((t) => (hints.has(t) ? hints.get(t) : t))
+    .filter(Boolean)
+    .join(' · ');
+}
+
+/** A hint for keys that can't be changed: this system's way, never remapped. */
+export const plainKeys = (s) => toSystem(s, os);
+
+/** A hint in brackets after a label, or nothing when the shortcut was removed: ` (⇧⌘J)`. */
+export const inBrackets = (hint) => {
+  const k = keys(hint);
+  return k ? ` (${k})` : '';
+};
+
+function toSystem(s, on) {
   if (!s || on === 'macos') return s;
   return String(s).replace(/([⌃⌥⇧⌘]+)(-(?=[a-z]))?(↩|⌫|⌦|⎋|⇥)?/g, (_, mods, dash, special) => {
     const has = (m) => mods.includes(m);

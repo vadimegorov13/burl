@@ -23,7 +23,7 @@ import CommitPanel from './CommitPanel.jsx';
 import { MultiPanel, ComparePanel } from './SelectionPanel.jsx';
 import DiffView from './DiffView.jsx';
 import { FileHistoryView, BlameView, TreeView } from './FileViews.jsx';
-import { keys } from '../platform.js';
+import { keys, inBrackets } from '../platform.js';
 
 const PAGE = 1500;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -164,7 +164,7 @@ function EditorButton({ root, settings, updateSettings }) {
     <button
       ref={btn}
       className="tb-btn"
-      title={editor ? `Open in ${editor.name} (${keys('⇧⌘E')}) · change it in Settings or right-click` : 'Choose the editor or IDE to open repositories in'}
+      title={editor ? `Open in ${editor.name}${inBrackets('⇧⌘E')} · change it in Settings or right-click` : 'Choose the editor or IDE to open repositories in'}
       onClick={open}
       onContextMenu={(e) => {
         e.preventDefault();
@@ -217,7 +217,7 @@ function Toolbar({ root, snap, busy, actions, settings, updateSettings, terminal
             icon="undo"
             label="Undo"
             onClick={() => actions.undo()}
-            title={lastUndo ? `Undo ${lastUndo.label} (${keys('⌥⌘Z')})` : 'Undo last commit (keeps the changes)'}
+            title={lastUndo ? `Undo ${lastUndo.label}${inBrackets('⌥⌘Z')}` : 'Undo last commit (keeps the changes)'}
             disabled={!lastUndo && !snap.head}
           />
           <button className="tb-caret" onClick={(e) => actions.undoMenu(e.currentTarget)} title="Undo history">
@@ -256,7 +256,7 @@ function Toolbar({ root, snap, busy, actions, settings, updateSettings, terminal
       <div className="tb-right">
         <TbButton icon="fetch" label="Fetch" onClick={actions.fetch} busy={busy === 'Fetch'} disabled={!snap.remotes.length} />
         <EditorButton root={root} settings={settings} updateSettings={updateSettings} />
-        <button className={`tb-btn${terminalOpen ? ' pressed' : ''}`} onClick={() => toggleTerminal(root)} title={`Toggle terminal (${keys('⌃`')})`}>
+        <button className={`tb-btn${terminalOpen ? ' pressed' : ''}`} onClick={() => toggleTerminal(root)} title={`Toggle terminal${inBrackets('⌃`')}`}>
           <span className="tb-icon">
             <Icon name="terminal" size={18} />
           </span>
@@ -265,7 +265,7 @@ function Toolbar({ root, snap, busy, actions, settings, updateSettings, terminal
         <button
           className={`tb-btn${detailsShown ? ' pressed' : ''}`}
           onClick={() => updateSettings({ panelCollapsed: detailsShown })}
-          title={`${detailsShown ? 'Hide' : 'Show'} the details on the right (${keys('⇧⌘J')}). Clicking a commit shows them again.`}
+          title={`${detailsShown ? 'Hide' : 'Show'} the details on the right${inBrackets('⇧⌘J')}. Clicking a commit shows them again.`}
         >
           <span className="tb-icon">
             <Icon name="layoutSidebarRight" size={18} />
@@ -919,7 +919,7 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
           )}
     </>,
     <>
-      <button className="panel-fold" title={`Hide details (${keys('⇧⌘J')}) · click any commit to bring them back`} onClick={() => updateSettings({ panelCollapsed: true })}>
+      <button className="panel-fold" title={`Hide details${inBrackets('⇧⌘J')} · click any commit to bring them back`} onClick={() => updateSettings({ panelCollapsed: true })}>
         <Icon name="chevronRight" size={13} />
       </button>
             {selection?.type === 'wip' && (

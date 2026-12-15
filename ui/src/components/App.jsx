@@ -19,9 +19,10 @@ import { useTerminals } from './TerminalPanel.jsx';
 import { applyTheme, resolveTheme, lookMigration } from '../theme.js';
 import { useRepoStatus } from '../status.js';
 import { installPointerDrag } from '../lib/pointerDrag.js';
-import { isMac, keys, revealLabel, terminalLabel } from '../platform.js';
+import { isMac, keys, revealLabel, terminalLabel, inBrackets } from '../platform.js';
 import { current } from '../current.js';
 import { startJob, useJobs } from '../jobs.js';
+import { useShortcuts } from '../shortcutStore.js';
 import { useGitLog, lastAction, mainCommand, commandLine } from '../gitLog.js';
 import GitOutput, { toneOf, toneIcon, when, took } from './GitOutput.jsx';
 
@@ -76,11 +77,11 @@ function TopBar({ title, detail, nav, account, onCommand, onAccount, onSettings 
         <BarBtn icon="arrowLeft" label="Back" hint={keys(isMac ? '⌘[' : '⌥←')} disabled={!nav.canBack} onClick={nav.back} />
         <BarBtn icon="arrowRight" label="Forward" hint={keys(isMac ? '⌘]' : '⌥→')} disabled={!nav.canForward} onClick={nav.forward} />
       </div>
-      <button className="command-center" onClick={onCommand} title={`Search commands, repositories and branches (${keys('⌘P')})`}>
+      <button className="command-center" onClick={onCommand} title={`Search commands, repositories and branches${inBrackets('⌘P')}`}>
         <Icon name="search" size={13} />
         <span className="cc-title">{title}</span>
         {detail && <span className="cc-detail">{detail}</span>}
-        <kbd className="cc-key">{keys('⌘P')}</kbd>
+        {keys('⌘P') && <kbd className="cc-key">{keys('⌘P')}</kbd>}
       </button>
       <div className="topbar-side right">
         <BarBtn label={account ? account.label : 'Accounts'} onClick={onAccount} className="bar-account">
@@ -482,6 +483,7 @@ function normalize(s) {
 }
 
 export default function App() {
+  useShortcuts(); // a changed shortcut redraws every hint
   const [settings, setSettings] = useState(null);
   const [home, setHome] = useState('');
   const [accounts, setAccounts] = useState(null);

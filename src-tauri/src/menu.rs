@@ -4,18 +4,47 @@
 //!
 //! macOS gets the Burl menu (About, Settings, Services, Hide, Quit); Windows
 //! and Linux put Settings and Quit in File, and About and Check for Updates in Help.
+//!
+//! Every item Burl makes can have its shortcut changed (Settings › Shortcuts):
+//! the changes are the `shortcuts` setting, `{ id: accelerator }`, where "" means
+//! none, and the menu is built again with them. The system's own items (Edit's
+//! Copy and Paste, Quit, Hide) keep theirs.
 
+use serde::Serialize;
+use serde_json::Value;
 use std::sync::Mutex;
-use tauri::menu::{AboutMetadataBuilder, Menu, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+use tauri::menu::{AboutMetadataBuilder, Menu, MenuItem, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::{AppHandle, Runtime};
 
-/// Every item's shortcut, `(id, accelerator)`. On Windows the web view gets the
-/// keys first (WebView2 doesn't pass them to the menu bar), so the interface
-/// matches them itself and sends the item back (`ui/src/shortcuts.js`).
-static SHORTCUTS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+/// A menu item and its shortcut, as Settings › Shortcuts lists it.
+#[derive(Clone, Debug, Serialize)]
+pub struct Shortcut {
+    pub id: String,
+    pub label: String,
+    /// The menu it's in: "File", "View", …
+    pub menu: String,
+    /// Its shortcut as Burl ships it.
+    pub default: Option<String>,
+    /// Its shortcut now (`None`: none).
+    pub accel: Option<String>,
+}
 
-pub fn shortcuts() -> Vec<(String, String)> {
+/// Every item and its shortcut, from the last build. On Windows the web view
+/// gets the keys first (WebView2 doesn't pass them to the menu bar), so the
+/// interface matches them itself and sends the item back (`ui/src/shortcuts.js`).
+static SHORTCUTS: Mutex<Vec<Shortcut>> = Mutex::new(Vec::new());
+
+pub fn shortcuts() -> Vec<Shortcut> {
     SHORTCUTS.lock().unwrap().clone()
+}
+
+/// The shortcut an item gets: the person's choice ("" for none), else Burl's.
+pub fn chosen(overrides: &Value, id: &str, default: Option<&str>) -> Option<String> {
+    match overrides.get(id).and_then(Value::as_str) {
+        Some("") => None,
+        Some(a) => Some(a.to_string()),
+        None => default.map(String::from),
+    }
 }
 
 pub const SPONSOR_URL: &str = "https://github.com/sponsors/vadimegorov13";
@@ -32,18 +61,38 @@ pub fn link(id: &str) -> Option<&'static str> {
     }
 }
 
-fn item<R: Runtime>(app: &AppHandle<R>, id: &str, text: &str, accel: Option<&str>) -> tauri::Result<tauri::menu::MenuItem<R>> {
-    let mut b = MenuItemBuilder::with_id(id, text);
-    if let Some(a) = accel {
-        b = b.accelerator(a);
-        let mut list = SHORTCUTS.lock().unwrap();
-        list.retain(|(i, _)| i != id);
-        list.push((id.into(), a.into()));
-    }
-    b.build(app)
+/// Makes the items, noting each one's shortcut. `paused` builds them without
+/// shortcuts, while Settings listens for new keys (or the menu would take them).
+struct Items<'a, R: Runtime> {
+    app: &'a AppHandle<R>,
+    overrides: &'a Value,
+    paused: bool,
+    menu: &'static str,
+    list: Vec<Shortcut>,
 }
 
-pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
+impl<R: Runtime> Items<'_, R> {
+    fn item(&mut self, id: &str, text: &str, default: Option<&str>) -> tauri::Result<MenuItem<R>> {
+        let accel = chosen(self.overrides, id, default);
+        self.list.retain(|s| s.id != id);
+        self.list.push(Shortcut { id: id.into(), label: text.into(), menu: self.menu.into(), default: default.map(String::from), accel: accel.clone() });
+        let mut b = MenuItemBuilder::with_id(id, text);
+        if let (Some(a), false) = (accel, self.paused) {
+            b = b.accelerator(a);
+        }
+        b.build(self.app)
+    }
+}
+
+/// The menu bar, with the person's shortcuts (`overrides`, the `shortcuts` setting).
+pub fn build<R: Runtime>(app: &AppHandle<R>, overrides: &Value, paused: bool) -> tauri::Result<Menu<R>> {
+    let mut it = Items { app, overrides, paused, menu: "File", list: Vec::new() };
+    let menu = build_items(app, &mut it)?;
+    *SHORTCUTS.lock().unwrap() = it.list;
+    Ok(menu)
+}
+
+fn build_items<R: Runtime>(app: &AppHandle<R>, it: &mut Items<'_, R>) -> tauri::Result<Menu<R>> {
     let mac = cfg!(target_os = "macos");
     let version = app.package_info().version.to_string();
     let about = AboutMetadataBuilder::new()
@@ -53,30 +102,32 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .website(Some(REPO_URL))
         .website_label(Some("Burl on GitHub"))
         .build();
+    it.menu = "File";
     let file = SubmenuBuilder::new(app, "File")
-        .item(&item(app, "open", "Open Repository…", Some("CmdOrCtrl+O"))?)
-        .item(&item(app, "clone", "Clone Repository…", Some("CmdOrCtrl+Shift+O"))?)
-        .item(&item(app, "init", "New Repository…", Some("CmdOrCtrl+Alt+N"))?)
-        .item(&item(app, "scan", "Scan Folder for Repositories…", Some("CmdOrCtrl+Alt+O"))?)
+        .item(&it.item("open", "Open Repository…", Some("CmdOrCtrl+O"))?)
+        .item(&it.item("clone", "Clone Repository…", Some("CmdOrCtrl+Shift+O"))?)
+        .item(&it.item("init", "New Repository…", Some("CmdOrCtrl+Alt+N"))?)
+        .item(&it.item("scan", "Scan Folder for Repositories…", Some("CmdOrCtrl+Alt+O"))?)
         .separator()
-        .item(&item(app, "new-tab", "Open Repository in New Tab…", Some("CmdOrCtrl+T"))?)
-        .item(&item(app, "close-tab", "Close Tab", Some("CmdOrCtrl+W"))?)
+        .item(&it.item("new-tab", "Open Repository in New Tab…", Some("CmdOrCtrl+T"))?)
+        .item(&it.item("close-tab", "Close Tab", Some("CmdOrCtrl+W"))?)
         .separator()
-        .item(&item(app, "apply-patch", "Apply Patch File…", None)?)
+        .item(&it.item("apply-patch", "Apply Patch File…", None)?)
         .separator()
-        .item(&item(app, "terminal", "Open in External Terminal", Some("CmdOrCtrl+Alt+T"))?)
-        .item(&item(app, "finder", reveal_label(), Some("CmdOrCtrl+Alt+F"))?)
-        .item(&item(app, "editor", "Open in Editor", Some("CmdOrCtrl+Shift+E"))?);
+        .item(&it.item("terminal", "Open in External Terminal", Some("CmdOrCtrl+Alt+T"))?)
+        .item(&it.item("finder", reveal_label(), Some("CmdOrCtrl+Alt+F"))?)
+        .item(&it.item("editor", "Open in Editor", Some("CmdOrCtrl+Shift+E"))?);
     let file = if mac {
         file.build()?
     } else {
         file.separator()
-            .item(&item(app, "prefs", "Settings…", Some("Ctrl+,"))?)
+            .item(&it.item("prefs", "Settings…", Some("Ctrl+,"))?)
             .separator()
-            .item(&item(app, "quit", if cfg!(windows) { "Exit" } else { "Quit" }, Some("Ctrl+Q"))?)
+            .item(&it.item("quit", if cfg!(windows) { "Exit" } else { "Quit" }, Some("Ctrl+Q"))?)
             .build()?
     };
     // GTK can't do Undo and Redo from the menu (they'd only show, greyed out); the text fields still do.
+    it.menu = "Edit";
     let mut edit = SubmenuBuilder::new(app, "Edit");
     if !cfg!(target_os = "linux") {
         edit = edit.undo().redo().separator();
@@ -87,86 +138,92 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .paste()
         .select_all()
         .separator()
-        .item(&item(app, "find", "Find Commit…", Some("CmdOrCtrl+F"))?)
-        .item(&item(app, "search", "Search History…", Some("CmdOrCtrl+Shift+G"))?)
+        .item(&it.item("find", "Find Commit…", Some("CmdOrCtrl+F"))?)
+        .item(&it.item("search", "Search History…", Some("CmdOrCtrl+Shift+G"))?)
         .separator()
-        .item(&item(app, "undo-action", "Undo Last Git Action", Some("CmdOrCtrl+Alt+Z"))?)
+        .item(&it.item("undo-action", "Undo Last Git Action", Some("CmdOrCtrl+Alt+Z"))?)
         .build()?;
+    it.menu = "View";
     let mut view = SubmenuBuilder::new(app, "View")
-        .item(&item(app, "palette", "Command Palette…", Some("CmdOrCtrl+P"))?)
+        .item(&it.item("palette", "Command Palette…", Some("CmdOrCtrl+P"))?)
         .separator()
-        .item(&item(app, "repositories", "Repositories", Some("CmdOrCtrl+Alt+1"))?)
-        .item(&item(app, "launchpad", "Radar", Some("CmdOrCtrl+Alt+2"))?)
-        .item(&item(app, "graph", "Graph", Some("CmdOrCtrl+Alt+3"))?)
+        .item(&it.item("repositories", "Repositories", Some("CmdOrCtrl+Alt+1"))?)
+        .item(&it.item("launchpad", "Radar", Some("CmdOrCtrl+Alt+2"))?)
+        .item(&it.item("graph", "Graph", Some("CmdOrCtrl+Alt+3"))?)
         .separator()
-        .item(&item(app, "refresh", "Refresh", Some("CmdOrCtrl+R"))?)
-        .item(&item(app, "show-wip", "Show Working Changes", Some("CmdOrCtrl+Shift+W"))?)
-        .item(&item(app, "jump-head", "Jump to HEAD", Some("CmdOrCtrl+Shift+H"))?)
-        .item(&item(app, "reflog", "Undo History (Reflog)…", Some("CmdOrCtrl+Shift+Y"))?)
-        .item(&item(app, "toggle-panel", "Show or Hide Details", Some("CmdOrCtrl+Shift+J"))?)
-        .item(&item(app, "toggle-terminal", "Toggle Terminal", Some("Ctrl+`"))?)
-        .item(&item(app, "new-terminal", "New Terminal", Some("Ctrl+Shift+`"))?)
-        .item(&item(app, "git-output", "Git Output", Some("CmdOrCtrl+Shift+U"))?)
+        .item(&it.item("refresh", "Refresh", Some("CmdOrCtrl+R"))?)
+        .item(&it.item("show-wip", "Show Working Changes", Some("CmdOrCtrl+Shift+W"))?)
+        .item(&it.item("jump-head", "Jump to HEAD", Some("CmdOrCtrl+Shift+H"))?)
+        .item(&it.item("reflog", "Undo History (Reflog)…", Some("CmdOrCtrl+Shift+Y"))?)
+        .item(&it.item("toggle-panel", "Show or Hide Details", Some("CmdOrCtrl+Shift+J"))?)
+        .item(&it.item("toggle-terminal", "Toggle Terminal", Some("Ctrl+`"))?)
+        .item(&it.item("new-terminal", "New Terminal", Some("Ctrl+Shift+`"))?)
+        .item(&it.item("git-output", "Git Output", Some("CmdOrCtrl+Shift+U"))?)
         .separator()
-        .item(&item(app, "zoom-reset", "Actual Size", Some("CmdOrCtrl+0"))?)
-        .item(&item(app, "zoom-in", "Zoom In", Some("CmdOrCtrl+="))?)
-        .item(&item(app, "zoom-out", "Zoom Out", Some("CmdOrCtrl+-"))?)
+        .item(&it.item("zoom-reset", "Actual Size", Some("CmdOrCtrl+0"))?)
+        .item(&it.item("zoom-in", "Zoom In", Some("CmdOrCtrl+="))?)
+        .item(&it.item("zoom-out", "Zoom Out", Some("CmdOrCtrl+-"))?)
         .separator();
-    view = if mac { view.fullscreen() } else { view.item(&item(app, "fullscreen", "Full Screen", Some("F11"))?) };
+    view = if mac { view.fullscreen() } else { view.item(&it.item("fullscreen", "Full Screen", Some("F11"))?) };
     if cfg!(debug_assertions) {
-        view = view.separator().item(&item(app, "devtools", "Web Inspector", Some("CmdOrCtrl+Alt+I"))?);
+        view = view.separator().item(&it.item("devtools", "Web Inspector", Some("CmdOrCtrl+Alt+I"))?);
     }
     let view = view.build()?;
+    it.menu = "Repository";
     let repo = SubmenuBuilder::new(app, "Repository")
-        .item(&item(app, "fetch", "Fetch All", Some("CmdOrCtrl+Shift+F"))?)
-        .item(&item(app, "pull", "Pull", Some("CmdOrCtrl+Shift+L"))?)
-        .item(&item(app, "push", "Push", Some("CmdOrCtrl+Shift+P"))?)
+        .item(&it.item("fetch", "Fetch All", Some("CmdOrCtrl+Shift+F"))?)
+        .item(&it.item("pull", "Pull", Some("CmdOrCtrl+Shift+L"))?)
+        .item(&it.item("push", "Push", Some("CmdOrCtrl+Shift+P"))?)
         .separator()
-        .item(&item(app, "branch", "New Branch…", Some("CmdOrCtrl+B"))?)
-        .item(&item(app, "stash", "Stash Changes", Some("CmdOrCtrl+Shift+S"))?)
-        .item(&item(app, "stash-message", "Stash with Message…", None)?)
-        .item(&item(app, "pop", "Pop Stash", Some("CmdOrCtrl+Shift+Alt+S"))?)
+        .item(&it.item("branch", "New Branch…", Some("CmdOrCtrl+B"))?)
+        .item(&it.item("stash", "Stash Changes", Some("CmdOrCtrl+Shift+S"))?)
+        .item(&it.item("stash-message", "Stash with Message…", None)?)
+        .item(&it.item("pop", "Pop Stash", Some("CmdOrCtrl+Shift+Alt+S"))?)
         .separator()
-        .item(&item(app, "stage-all", "Stage All Changes", Some("CmdOrCtrl+Shift+A"))?)
-        .item(&item(app, "commit", "Commit", Some("CmdOrCtrl+Enter"))?)
+        .item(&it.item("stage-all", "Stage All Changes", Some("CmdOrCtrl+Shift+A"))?)
+        .item(&it.item("commit", "Commit", Some("CmdOrCtrl+Enter"))?)
         .separator()
-        .item(&item(app, "worktree-add", "New Worktree…", None)?)
-        .item(&item(app, "submodule-update", "Update Submodules", None)?)
-        .item(&item(app, "lfs-pull", "Pull LFS Files", None)?)
+        .item(&it.item("worktree-add", "New Worktree…", None)?)
+        .item(&it.item("submodule-update", "Update Submodules", None)?)
+        .item(&it.item("lfs-pull", "Pull LFS Files", None)?)
         .build()?;
-    let mut go = SubmenuBuilder::new(app, "Go").item(&item(app, "tab-next", "Next Tab", Some("Ctrl+Tab"))?).item(&item(app, "tab-prev", "Previous Tab", Some("Ctrl+Shift+Tab"))?).separator();
+    it.menu = "Go";
+    let mut go = SubmenuBuilder::new(app, "Go").item(&it.item("tab-next", "Next Tab", Some("Ctrl+Tab"))?).item(&it.item("tab-prev", "Previous Tab", Some("Ctrl+Shift+Tab"))?).separator();
     for i in 1..=9 {
-        go = go.item(&item(app, &format!("tab-{i}"), &format!("Tab {i}"), Some(&format!("CmdOrCtrl+{i}")))?);
+        go = go.item(&it.item(&format!("tab-{i}"), &format!("Tab {i}"), Some(&format!("CmdOrCtrl+{i}")))?);
     }
     go = go.separator();
     // ⌃⌘1–9 on macOS; Ctrl+Shift+1–9 elsewhere, where ⌘ and ⌃ are both Ctrl
     // (and Ctrl+Alt is AltGr, which types characters on many keyboards).
     let fav = if mac { "Cmd+Ctrl" } else { "Ctrl+Shift" };
     for i in 1..=9 {
-        go = go.item(&item(app, &format!("fav-{i}"), &format!("Favorite Repository {i}"), Some(&format!("{fav}+{i}")))?);
+        go = go.item(&it.item(&format!("fav-{i}"), &format!("Favorite Repository {i}"), Some(&format!("{fav}+{i}")))?);
     }
     let go = go.build()?;
+    it.menu = "Window";
     let window = if mac {
-        SubmenuBuilder::new(app, "Window").minimize().maximize().separator().close_window().separator().item(&item(app, "show-window", "Burl", None)?).build()?
+        SubmenuBuilder::new(app, "Window").minimize().maximize().separator().close_window().separator().item(&it.item("show-window", "Burl", None)?).build()?
     } else {
-        SubmenuBuilder::new(app, "Window").item(&item(app, "minimize", "Minimize", None)?).item(&item(app, "maximize", "Maximize", None)?).build()?
+        SubmenuBuilder::new(app, "Window").item(&it.item("minimize", "Minimize", None)?).item(&it.item("maximize", "Maximize", None)?).build()?
     };
+    it.menu = "Help";
     let mut help = SubmenuBuilder::new(app, "Help")
-        .item(&item(app, "shortcuts", "Keyboard Shortcuts", Some("CmdOrCtrl+/"))?)
+        .item(&it.item("shortcuts", "Keyboard Shortcuts", Some("CmdOrCtrl+/"))?)
         .separator()
-        .item(&item(app, "github-repo", "Burl on GitHub", None)?)
-        .item(&item(app, "report-issue", "Report an Issue…", None)?)
-        .item(&item(app, "sponsor", "Sponsor Burl…", None)?);
+        .item(&it.item("github-repo", "Burl on GitHub", None)?)
+        .item(&it.item("report-issue", "Report an Issue…", None)?)
+        .item(&it.item("sponsor", "Sponsor Burl…", None)?);
     if !mac {
-        help = help.separator().item(&item(app, "check-updates", "Check for Updates…", None)?).item(&PredefinedMenuItem::about(app, Some("About Burl"), Some(about.clone()))?);
+        help = help.separator().item(&it.item("check-updates", "Check for Updates…", None)?).item(&PredefinedMenuItem::about(app, Some("About Burl"), Some(about.clone()))?);
     }
     let help = help.build()?;
     if mac {
+        it.menu = "Burl";
         let app_menu = SubmenuBuilder::new(app, "Burl")
             .item(&PredefinedMenuItem::about(app, Some("About Burl"), Some(about))?)
             .separator()
-            .item(&item(app, "prefs", "Settings…", Some("CmdOrCtrl+,"))?)
-            .item(&item(app, "check-updates", "Check for Updates…", None)?)
+            .item(&it.item("prefs", "Settings…", Some("CmdOrCtrl+,"))?)
+            .item(&it.item("check-updates", "Check for Updates…", None)?)
             .separator()
             .services()
             .separator()
@@ -190,5 +247,23 @@ pub fn reveal_label() -> &'static str {
         "Show in Explorer"
     } else {
         "Show in Files"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_changed_shortcut_wins_and_an_empty_one_removes_it() {
+        let o = json!({ "fetch": "CmdOrCtrl+K", "push": "" });
+        assert_eq!(chosen(&o, "fetch", Some("CmdOrCtrl+Shift+F")).as_deref(), Some("CmdOrCtrl+K"));
+        assert_eq!(chosen(&o, "push", Some("CmdOrCtrl+Shift+P")), None);
+        assert_eq!(chosen(&o, "pull", Some("CmdOrCtrl+Shift+L")).as_deref(), Some("CmdOrCtrl+Shift+L"));
+        assert_eq!(chosen(&o, "stash-message", None), None);
+        // no setting yet, or a broken one: Burl's own
+        assert_eq!(chosen(&Value::Null, "fetch", Some("CmdOrCtrl+Shift+F")).as_deref(), Some("CmdOrCtrl+Shift+F"));
+        assert_eq!(chosen(&json!({ "fetch": 3 }), "fetch", Some("CmdOrCtrl+Shift+F")).as_deref(), Some("CmdOrCtrl+Shift+F"));
     }
 }

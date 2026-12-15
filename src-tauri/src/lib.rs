@@ -556,7 +556,19 @@ fn app_op(app: &AppHandle, st: &AppState, op: &str, a: Args) -> Res {
             Ok(Value::Null)
         }
         "checkForUpdates" => updates::check(app).map_err(err),
-        "menuShortcuts" => Ok(json!(menu::shortcuts().into_iter().map(|(id, accel)| json!({ "id": id, "accel": accel })).collect::<Vec<_>>())),
+        "menuShortcuts" => Ok(json!(menu::shortcuts())),
+        // Settings › Shortcuts: the person's shortcuts ({ id: accelerator }, "" for none), all of them.
+        "setShortcuts" => {
+            let map = if a.v(0).is_object() { a.v(0).clone() } else { json!({}) };
+            st.settings.update(&json!({ "shortcuts": map }));
+            rebuild_menu(app, st, false)?;
+            Ok(json!(menu::shortcuts()))
+        }
+        // While Settings listens for new keys, the menu has no shortcuts, so pressing one doesn't run it.
+        "pauseShortcuts" => {
+            rebuild_menu(app, st, a.b(0))?;
+            Ok(Value::Null)
+        }
         "menuCommand" => {
             menu_event(app, &a.s(0)?, true);
             Ok(Value::Null)
@@ -564,6 +576,18 @@ fn app_op(app: &AppHandle, st: &AppState, op: &str, a: Args) -> Res {
         "installUpdate" => updates::install(app).map_err(err),
         _ => Err(err(format!("Unknown app operation: {op}"))),
     }
+}
+
+/// Builds the menu bar again with the person's shortcuts, and tells the interface.
+fn rebuild_menu(app: &AppHandle, st: &AppState, paused: bool) -> Result<(), Value> {
+    static BUILDING: Mutex<()> = Mutex::new(());
+    let _one_at_a_time = BUILDING.lock().unwrap();
+    let menu = menu::build(app, &st.settings.value("shortcuts"), paused).map_err(|e| err(e.to_string()))?;
+    app.set_menu(menu).map_err(|e| err(e.to_string()))?;
+    if !paused {
+        emit(app, "shortcuts", json!(menu::shortcuts()));
+    }
+    Ok(())
 }
 
 /// Whether the system itself is in dark mode (not the window's chosen look).
@@ -995,7 +1019,7 @@ pub fn run() {
                 }
                 Err(e) => eprintln!("askpass relay unavailable: {e}"),
             }
-            app.set_menu(menu::build(&handle)?)?;
+            app.set_menu(menu::build(&handle, &settings.value("shortcuts"), false)?)?;
             app.on_menu_event(|app, event| menu_event(app, event.id().0.as_str(), false));
             create_window(&handle)?;
             #[cfg(all(feature = "harness", unix))]

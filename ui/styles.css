@@ -3748,32 +3748,195 @@ p.pref-hint {
   color: color-mix(in srgb, var(--danger) 70%, var(--text));
 }
 
-.shortcuts {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 4px 24px;
-}
-
-.shortcut {
+.sc-head {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 12px;
-  padding: 6px 0;
-  border-bottom: 1px solid var(--border);
+  padding-right: 30px; /* clear of Settings' close button */
 }
 
-.shortcut kbd {
-  min-width: 120px;
-  font-size: 12px;
-  color: var(--text);
+.sc-head h2 {
+  margin-bottom: 4px !important;
+}
+
+.sc-intro {
+  margin: 0 0 12px;
+  color: var(--text-dim);
+}
+
+.sc-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 4px 0 9px;
+  margin-bottom: 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  color: var(--text-faint);
+}
+
+.sc-search:focus-within {
+  border-color: var(--accent);
+}
+
+.sc-search input {
+  flex: 1;
+  min-width: 0;
   border: 0;
-  padding: 0;
-  font-family: var(--font);
+  outline: none;
+  background: none;
+  color: var(--text);
+}
+
+.sc-group {
+  margin-top: 14px;
+}
+
+.sc-group-title {
+  padding: 0 8px 4px;
+  color: var(--text-faint);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.sc-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 4px 0 8px;
+  border-radius: 6px;
+}
+
+.sc-row:hover,
+.sc-row.on {
+  background: var(--bg-hover);
+}
+
+.sc-label {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+}
+
+.sc-row.changed .sc-label::after {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: 1px;
+}
+
+.sc-keys {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  cursor: pointer;
+}
+
+.sc-keys:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-elev);
+}
+
+.sc-keys.listening {
+  min-width: 128px;
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-elev));
+}
+
+.sc-wait {
+  color: var(--accent);
   font-weight: 600;
 }
 
-.shortcut span {
+.sc-none {
+  color: var(--text-faint);
+}
+
+.sc-reset {
+  width: 22px;
+  height: 22px;
+  color: var(--text-faint);
+}
+
+.key-caps {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  vertical-align: middle;
+}
+
+kbd.cap {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  border-bottom-width: 2px;
+  background: var(--bg-elev);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.sc-note {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 2px 0 6px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.sc-note.warn {
+  color: var(--text);
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+}
+
+.sc-note .key-caps {
+  margin-right: 2px;
+}
+
+.sc-note-actions {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+  flex: none;
+}
+
+.sc-row.fixed .sc-label {
   color: var(--text-dim);
+}
+
+.sc-fixed-keys {
+  flex: none;
+  padding-right: 6px;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.sc-empty {
+  padding: 18px 8px;
+  color: var(--text-faint);
 }
 
 /* ================================================================ command palette */
