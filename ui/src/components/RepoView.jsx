@@ -12,6 +12,7 @@ import Frame, { sideWidthOf } from './Frame.jsx';
 import TerminalPanel, { useTerminals } from './TerminalPanel.jsx';
 import { stateFor as termState, toggle as toggleTerminal, setOpen as setTerminalOpen, createSession, typeText } from '../terminals.js';
 import { installPointerDrag } from '../lib/pointerDrag.js';
+import { trackNearness } from '../lib/nearness.js';
 import { sourceFromKey, targetFromKey, canDrop, dropHint, textFor, shellQuote } from '../lib/refDrop.js';
 import { current } from '../current.js';
 import { setRepoStatus, clearRepoStatus, summarize } from '../status.js';
@@ -437,6 +438,18 @@ export const forgetRepo = (root) => memory.delete(root);
 function firstSelection(s) {
   const wip = s.status.staged.length + s.status.unstaged.length + s.status.conflicted.length > 0 || !!s.state;
   return wip || !s.head ? { type: 'wip' } : { type: 'commit', hash: s.head };
+}
+
+// Hides the details. It shows only when the pointer comes near it, not whenever
+// the pointer is over the panel.
+function PanelFold({ onClick }) {
+  const ref = useRef(null);
+  useEffect(() => trackNearness(ref.current), []);
+  return (
+    <button ref={ref} className="panel-fold" title={`Hide details${inBrackets('⇧⌘J')} · click any commit to bring them back`} onClick={onClick}>
+      <Icon name="chevronRight" size={13} />
+    </button>
+  );
 }
 
 export default function RepoView({ root, settings, updateSettings, onCloseTab, onOpenPath, sideTop = null, tabs = null }) {
@@ -919,9 +932,7 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
           )}
     </>,
     <>
-      <button className="panel-fold" title={`Hide details${inBrackets('⇧⌘J')} · click any commit to bring them back`} onClick={() => updateSettings({ panelCollapsed: true })}>
-        <Icon name="chevronRight" size={13} />
-      </button>
+      <PanelFold onClick={() => updateSettings({ panelCollapsed: true })} />
             {selection?.type === 'wip' && (
               <WipPanel
                 root={root}

@@ -4235,11 +4235,12 @@ body:not(.resizing):not(.resizing-v):not(.ref-dragging) .resizer:hover::after,
   background: var(--bg-elev2);
   border: 1px solid var(--border-strong);
   color: var(--text-dim);
-  opacity: 0;
-  transition: opacity 0.15s;
+  /* fades in as the pointer comes near (lib/nearness.js), not on panel hover */
+  opacity: var(--near, 0);
+  transition: opacity 0.1s;
 }
 
-.panel:hover .panel-fold {
+.panel-fold:focus-visible {
   opacity: 1;
 }
 
