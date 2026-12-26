@@ -5,10 +5,11 @@ import { createActions, journalFor, onJournal } from '../actions.js';
 import { setAvatars, takeUnrequested } from '../avatars.js';
 import { computeLayout } from '../lib/graphLayout.js';
 import { buildRefMap } from '../lib/refs.js';
-import { basename, shortHash, laneColor, whereAt } from '../lib/format.js';
+import { basename, shortHash, laneColor, LANE_COLORS, whereAt } from '../lib/format.js';
 import { nextFile } from '../lib/fileList.js';
 import { pruneWork } from '../lib/conflictwork.js';
-import { Icon, MidName, Spinner } from './common.jsx';
+import { nextSnapshot } from '../lib/keep.js';
+import { Icon, MidName, Picture, Spinner } from './common.jsx';
 import { Popover, SearchList } from './Dropdown.jsx';
 import Frame, { sideWidthOf } from './Frame.jsx';
 import TerminalPanel, { useTerminals } from './TerminalPanel.jsx';
@@ -173,7 +174,7 @@ function EditorButton({ root, settings, updateSettings, editor }) {
         choose(e.currentTarget);
       }}
     >
-      <span className="tb-icon">{editor && editor.icon ? <img className="tb-appicon" src={editor.icon} alt="" /> : <Icon name="code" size={18} />}</span>
+      <span className="tb-icon">{editor && editor.icon ? <Picture className="tb-appicon" src={editor.icon} size={20} now /> : <Icon name="code" size={18} />}</span>
       <span className="tb-label">{editor ? editor.short : 'Editor'}</span>
     </button>
   );
@@ -554,10 +555,11 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
     const seq = ++seqRef.current;
     const asked = `${limitRef.current} ${JSON.stringify(filterRef.current)}`;
     try {
-      const s = await git.snapshot(root, limitRef.current, filterRef.current || {});
+      const had = snapRef.current;
+      const s = nextSnapshot(had, await git.snapshot(root, limitRef.current, filterRef.current || {}, had && had.history));
       if (seq !== seqRef.current) return;
       // more history or other branches coming into view isn't news
-      const came = snapRef.current && asked === askedRef.current ? newCommits(snapRef.current.commits, s.commits) : [];
+      const came = had && had.commits !== s.commits && asked === askedRef.current ? newCommits(had.commits, s.commits) : [];
       askedRef.current = asked;
       if (came.length) setFresh((f) => addFresh(f || new Map(), came, Date.now()));
       snapRef.current = s;
@@ -866,15 +868,26 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
     };
   }, [root, actions, selectCommit, selectWip, refresh]);
 
+  const { commits, refs, head: headAt, branch: onBranch } = snap || {};
+
   // Ask for profile pictures of authors we haven't seen yet in this repo.
   useEffect(() => {
     if (!snap || settings.avatars === false) return;
-    const emails = takeUnrequested(root, new Set(snap.commits.map((c) => c.email)));
+    const emails = takeUnrequested(root, new Set(commits.map((c) => c.email)));
     if (emails.length) app.avatars(root, emails).then(setAvatars).catch(() => {});
-  }, [snap, settings.avatars, root]);
+  }, [commits, settings.avatars, root]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const layout = useMemo(() => (snap ? computeLayout(snap.commits, { wip: hasWip, head: snap.head }) : null), [snap, hasWip]);
-  const refMap = useMemo(() => buildRefMap(snap), [snap]);
+  // Only what each needs: saving a file changes the status, not the graph.
+  const layout = useMemo(() => (commits ? computeLayout(commits, { wip: hasWip, head: headAt }) : null), [commits, hasWip, headAt]);
+  const refMap = useMemo(() => buildRefMap(snap), [refs, headAt, onBranch]); // eslint-disable-line react-hooks/exhaustive-deps
+  const lanes = LANE_COLORS.join(' '); // a theme brings its own
+  const colorOf = useCallback(
+    (hash) => {
+      const i = layout ? layout.index.get(hash) : null;
+      return i == null ? null : laneColor(layout.rows[i].color);
+    },
+    [layout, lanes], // eslint-disable-line react-hooks/exhaustive-deps
+  );
   const loadMore = useCallback(() => {
     const s = snapRef.current;
     if (s && s.commits.length >= s.limit) setLimit((l) => (l === s.limit ? l + PAGE : l));
@@ -945,10 +958,6 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
   }
 
   const terminalOpen = termState(root).open;
-  const colorOf = (hash) => {
-    const i = layout.index.get(hash);
-    return i == null ? null : laneColor(layout.rows[i].color);
-  };
 
   const toolbar = (
     <Toolbar
@@ -986,7 +995,7 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
   );
 
   return frame(
-    <Sidebar snap={snap} actions={actions} selection={selection} onSelectCommit={selectCommit} colorOf={colorOf} />,
+    <Sidebar snap={snap} actions={actions} selection={selection} onSelectCommit={selectCommit} colorOf={colorOf} filterKey={filterKey} minute={Math.floor(Date.now() / 60e3)} />,
     <>
       {toolbar}
       {banners}

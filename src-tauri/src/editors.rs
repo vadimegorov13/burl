@@ -18,10 +18,11 @@ use std::time::{Duration, Instant};
 
 static CACHE: Mutex<Option<(Instant, Vec<Value>)>> = Mutex::new(None);
 
-/// Every editor found, as `{id, name, short, path, icon}` (cached for a minute).
+/// Every editor found, as `{id, name, short, path, icon}`. Editors are rarely installed or
+/// removed, so they're looked for again only after ten minutes, or once one of them is gone.
 pub fn detect(cache_dir: &Path) -> Vec<Value> {
     if let Some((at, list)) = CACHE.lock().unwrap().as_ref() {
-        if at.elapsed() < Duration::from_secs(60) {
+        if at.elapsed() < Duration::from_secs(600) && list.iter().all(|e| e["path"].as_str().is_some_and(|p| Path::new(p).exists())) {
             return list.clone();
         }
     }
@@ -104,15 +105,28 @@ mod os {
 
     static ICONS: Mutex<Option<HashMap<String, Option<String>>>> = Mutex::new(None);
 
-    fn mdfind(bundle: &str) -> Option<String> {
-        let out = command("mdfind").arg(format!("kMDItemCFBundleIdentifier == '{bundle}'")).output().ok()?;
-        let mut hits: Vec<String> = String::from_utf8_lossy(&out.stdout)
+    /// Asks Spotlight for all the editors at once: bundle id -> where it is.
+    fn spotlight() -> HashMap<String, String> {
+        let any: Vec<String> = KNOWN.iter().map(|(_, _, _, bundle, _)| format!("kMDItemCFBundleIdentifier == '{bundle}'")).collect();
+        let Ok(out) = command("mdfind").args(["-attr", "kMDItemCFBundleIdentifier"]).arg(any.join(" || ")).output() else { return HashMap::new() };
+        best_places(&String::from_utf8_lossy(&out.stdout))
+    }
+
+    /// Reads `mdfind -attr` lines ("/Applications/Zed.app   kMDItemCFBundleIdentifier = dev.zed.Zed").
+    /// Of several copies, the one in /Applications, then the shortest path.
+    pub(super) fn best_places(text: &str) -> HashMap<String, String> {
+        let mut hits: Vec<(&str, &str)> = text
             .lines()
-            .filter(|p| p.ends_with(".app") && !["/.Trash/", "/Library/Caches/", "/private/", "/Volumes/"].iter().any(|x| p.contains(x)))
-            .map(String::from)
+            .filter_map(|l| l.split_once("kMDItemCFBundleIdentifier = "))
+            .map(|(p, id)| (id.trim(), p.trim()))
+            .filter(|(_, p)| p.ends_with(".app") && !["/.Trash/", "/Library/Caches/", "/private/", "/Volumes/"].iter().any(|x| p.contains(x)))
             .collect();
-        hits.sort_by(|a, b| (!a.starts_with("/Applications/")).cmp(&!b.starts_with("/Applications/")).then(a.len().cmp(&b.len())));
-        hits.into_iter().next()
+        hits.sort_by(|(_, a), (_, b)| (!a.starts_with("/Applications/")).cmp(&!b.starts_with("/Applications/")).then(a.len().cmp(&b.len())));
+        let mut best = HashMap::new();
+        for (id, p) in hits {
+            best.entry(id.to_string()).or_insert_with(|| p.to_string());
+        }
+        best
     }
 
     fn fallback(app: &str) -> Option<String> {
@@ -135,6 +149,16 @@ mod os {
         }
         let result = (|| {
             let plist = Path::new(app_path).join("Contents/Info.plist");
+            let dir = cache_dir.join("app-icons");
+            let file = dir.join(format!("{:x}.png", Sha1::digest(app_path.as_bytes())));
+            let as_url = |bytes: Vec<u8>| format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes));
+            // made last time, and the app hasn't been updated since
+            let written = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+            if let (Some(made), Some(updated)) = (written(&file), written(&plist)) {
+                if made >= updated {
+                    return std::fs::read(&file).ok().map(as_url);
+                }
+            }
             let out = command("plutil").args(["-extract", "CFBundleIconFile", "raw", "-o", "-"]).arg(&plist).output().ok()?;
             let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
             let name = if name.is_empty() {
@@ -150,26 +174,22 @@ mod os {
             if !icns.exists() {
                 return None;
             }
-            let dir = cache_dir.join("app-icons");
             std::fs::create_dir_all(&dir).ok()?;
-            let file = dir.join(format!("{:x}.png", Sha1::digest(app_path.as_bytes())));
-            if !file.exists() {
-                command("sips").args(["-s", "format", "png", "-Z", "64"]).arg(&icns).arg("--out").arg(&file).output().ok()?;
-            }
-            let bytes = std::fs::read(&file).ok()?;
-            Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+            command("sips").args(["-s", "format", "png", "-Z", "64"]).arg(&icns).arg("--out").arg(&file).output().ok()?;
+            std::fs::read(&file).ok().map(as_url)
         })();
         ICONS.lock().unwrap().get_or_insert_with(HashMap::new).insert(app_path.into(), result.clone());
         result
     }
 
     pub fn detect(cache_dir: &Path) -> Vec<Value> {
+        let places = &spotlight();
         let found: Vec<Option<Value>> = std::thread::scope(|s| {
             let handles: Vec<_> = KNOWN
                 .iter()
                 .map(|(id, name, short, bundle, app)| {
                     s.spawn(move || {
-                        let p = mdfind(bundle).or_else(|| fallback(app))?;
+                        let p = places.get(*bundle).cloned().or_else(|| fallback(app))?;
                         Some(json!({ "id": id, "name": name, "short": short, "path": p, "icon": app_icon(&p, cache_dir) }))
                     })
                 })
@@ -476,5 +496,17 @@ mod os {
                 return;
             }
         }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod mac_tests {
+    #[test]
+    fn the_copy_in_applications_wins() {
+        let text = "/Users/me/Downloads/Zed.app   kMDItemCFBundleIdentifier = dev.zed.Zed\n/Applications/Tools/Zed.app   kMDItemCFBundleIdentifier = dev.zed.Zed\n/Applications/Zed.app   kMDItemCFBundleIdentifier = dev.zed.Zed\n/Users/me/.Trash/Nova.app   kMDItemCFBundleIdentifier = com.panic.Nova\n/Applications/Visual Studio Code.app   kMDItemCFBundleIdentifier = com.microsoft.VSCode\n";
+        let got = super::os::best_places(text);
+        assert_eq!(got.get("dev.zed.Zed").map(String::as_str), Some("/Applications/Zed.app"));
+        assert_eq!(got.get("com.microsoft.VSCode").map(String::as_str), Some("/Applications/Visual Studio Code.app"));
+        assert!(!got.contains_key("com.panic.Nova"), "one in the Trash doesn't count");
     }
 }

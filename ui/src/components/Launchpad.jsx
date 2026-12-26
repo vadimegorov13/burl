@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { git, app, on, popupMenu } from '../api.js';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { git, app, popupMenu } from '../api.js';
+import { useSummaries } from '../repoSummaries.js';
 import { ui } from '../ui.js';
 import { basename } from '../lib/format.js';
-import { Icon } from './common.jsx';
+import { Icon, Picture } from './common.jsx';
 import { Popover, SearchList } from './Dropdown.jsx';
 import { HostIcon } from './Accounts.jsx';
 import Frame, { SideTitle, SideSection } from './Frame.jsx';
@@ -21,9 +22,6 @@ const TABS = [
   { id: 'snoozed', label: 'Snoozed', icon: 'clock', about: 'What you put off. Each item comes back when its snooze ends.' },
   { id: 'wips', label: 'On this computer', title: 'Uncommitted work', icon: 'edit', about: 'Repositories on this computer with changes that aren’t committed yet.', local: true },
 ];
-
-// The last uncommitted-work summaries, so Radar's counts are there at once when you come back.
-const summaryCache = { list: [] };
 
 function ago(iso) {
   if (!iso) return '';
@@ -59,9 +57,6 @@ export default function Launchpad({ settings, update, accounts, onOpenPath, onSi
   const [tab, setTab] = useState(settings.launchpadTab || 'prs');
   const data = lpState.data || null;
   const error = lpState.error || null;
-  const [wipLoading, setWipLoading] = useState(false);
-  const loading = !!lpState.loading || wipLoading;
-  const [summaries, setSummariesState] = useState(() => summaryCache.list);
   const [q, setQ] = useState('');
   const [repo, setRepo] = useState(null);
   const [repoAnchor, setRepoAnchor] = useState(null);
@@ -80,25 +75,19 @@ export default function Launchpad({ settings, update, accounts, onOpenPath, onSi
     [settings.tabs, settings.favorites, settings.recent, settings.library],
   );
 
-  const setSummaries = useCallback((list) => {
-    summaryCache.list = list;
-    setSummariesState(list);
-  }, []);
+  const { sum, loading: wipLoading, load: loadWork } = useSummaries(known);
+  const summaries = useMemo(() => known.map((p) => sum[p]).filter(Boolean), [known, sum]);
+  const loading = !!lpState.loading || wipLoading;
 
   // Pull requests and issues are loaded (and kept fresh) by the app so the rail badge works;
-  // here we refresh it on open and load uncommitted-work summaries.
-  const load = useCallback(async () => {
-    onRefresh();
-    setWipLoading(true);
-    const sums = await git.summaries(known).catch(() => []);
-    setSummaries(sums);
-    setWipLoading(false);
-  }, [known.join('\n'), onRefresh]); // eslint-disable-line react-hooks/exhaustive-deps
-
+  // here they're refreshed on open.
   useEffect(() => {
-    load();
-  }, [load]);
-  useEffect(() => on('window:focus', () => git.summaries(known).then(setSummaries).catch(() => {})), [known.join('\n')]); // eslint-disable-line
+    onRefresh();
+  }, [onRefresh]);
+  const load = () => {
+    onRefresh();
+    loadWork();
+  };
 
   // Local clones by "host/owner/repo", to open a row's repository (any host) or check out a GitHub pull request.
   const localByKey = useMemo(() => {
@@ -284,7 +273,7 @@ export default function Launchpad({ settings, update, accounts, onOpenPath, onSi
                 onClick={() => update({ launchpadAccount: a.id })}
                 title={`${a.login} on ${a.site || a.host}`}
               >
-                {a.avatarUrl ? <img className="hm-coll-avatar" src={a.avatarUrl} alt="" /> : <HostIcon kind={a.kind} size={14} />}
+                {a.avatarUrl ? <Picture className="hm-coll-avatar" src={a.avatarUrl} size={16} /> : <HostIcon kind={a.kind} size={14} />}
                 <span className="hm-coll-name">{a.login}</span>
                 <span className="hm-coll-count">{a.site || a.host}</span>
               </div>
@@ -426,7 +415,7 @@ export default function Launchpad({ settings, update, accounts, onOpenPath, onSi
                           </span>
                           <span className="lp-num">#{it.number}</span>
                           <span className="lp-author" title={it.author}>
-                            {it.avatarUrl && <img className="lp-avatar" src={it.avatarUrl} alt="" />}
+                            {it.avatarUrl && <Picture className="lp-avatar" src={it.avatarUrl} size={18} />}
                             <span>{it.author}</span>
                           </span>
                           {it.kind === 'pr' && it.additions != null && (

@@ -3,12 +3,12 @@ import { git, app, on, bus, popupMenu } from '../api.js';
 import { ui } from '../ui.js';
 import { basename } from '../lib/format.js';
 import { radarNeeds } from '../lib/library.js';
-import { Icon } from './common.jsx';
+import { Icon, Picture } from './common.jsx';
 import { Popover, SearchList } from './Dropdown.jsx';
 import RepoView, { forgetRepo } from './RepoView.jsx';
 import { SideTitle, sideWidthOf } from './Frame.jsx';
 import KeyList from './KeyList.jsx';
-import UiHost from './UiHost.jsx';
+import UiHost, { forgetAccountRepos } from './UiHost.jsx';
 import Home from './Home.jsx';
 import Launchpad from './Launchpad.jsx';
 import Preferences from './Preferences.jsx';
@@ -88,7 +88,7 @@ function TopBar({ title, detail, nav, account, onCommand, onAccount, onSettings 
       </button>
       <div className="topbar-side right">
         <BarBtn label={account ? account.label : 'Accounts'} onClick={onAccount} className="bar-account">
-          {account && account.avatarUrl ? <img className="bar-avatar" src={account.avatarUrl} alt="" /> : <Icon name="user" size={16} />}
+          {account && account.avatarUrl ? <Picture className="bar-avatar" src={account.avatarUrl} size={18} now /> : <Icon name="user" size={16} />}
         </BarBtn>
         <BarBtn icon="gear" label="Settings" hint={keys('⌘,')} onClick={onSettings} />
       </div>
@@ -583,6 +583,7 @@ export default function App() {
     return on('accounts:changed', () => {
       loadAccounts();
       clearAvatars();
+      forgetAccountRepos();
     });
   }, [loadAccounts]);
 

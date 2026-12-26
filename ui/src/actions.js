@@ -183,8 +183,15 @@ export function createActions(getCtx) {
   // ------------------------------------------------------------ history helpers
 
   /** What can be rewritten / where commits live, from the loaded history. */
+  // Worked out once for each state of the history: a menu asks for it several times over.
+  let info = null;
   function historyInfo() {
     const s = ctx().snap;
+    if (!info || info.commits !== s.commits || info.refs !== s.refs || info.head !== s.head) info = { commits: s.commits, refs: s.refs, head: s.head, ...readHistory(s) };
+    return info;
+  }
+
+  function readHistory(s) {
     const byHash = new Map(s.commits.map((c) => [c.hash, c]));
     const order = new Map(s.commits.map((c, i) => [c.hash, i])); // 0 = newest
     const chain = [];
@@ -1592,8 +1599,7 @@ export function createActions(getCtx) {
     const idx = info.pos.get(hash);
     if (idx + 1 > 150) return ui.toast('Pick a commit closer to HEAD: up to 150 commits at a time.');
     const hashes = info.chain.slice(0, idx + 1).reverse();
-    const details = await Promise.all(hashes.map((h) => git.commitDetails(root(), h)));
-    const commits = details.map((d) => ({ hash: d.hash, subject: d.subject, message: d.description ? `${d.subject}\n\n${d.description}` : d.subject }));
+    const commits = await git.commitMessages(root(), hashes);
     const pushedCount = hashes.filter((h) => info.pushed.has(h)).length;
     const steps = await ui.custom(RebaseDialog, { commits, branch: branchName(), pushedCount });
     if (!steps) return null;

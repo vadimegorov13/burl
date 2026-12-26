@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { memo, useMemo, useState } from 'react';
 import { buildTree } from '../lib/refs.js';
 import { relativeTime } from '../lib/format.js';
 import { app, popupMenu } from '../api.js';
@@ -84,7 +84,11 @@ function LaneDot({ color, head }) {
   return <span className={`sb-dot${color ? '' : ' none'}`} style={color ? { background: color, boxShadow: `0 0 0 3px ${color}26` } : undefined} />;
 }
 
-export default function Sidebar({ width, snap, actions, selection, onSelectCommit, colorOf = () => null }) {
+// Drawn again only when something in it changed, since it lists every branch. `filterKey` (what's hidden in
+// the graph) and `minute` (the stashes' ages) are there to say so.
+export default memo(Sidebar);
+
+function Sidebar({ snap, actions, selection, onSelectCommit, colorOf = () => null }) {
   const [filter, setFilter] = useState('');
   const [collapsed, setCollapsed] = useState(() => new Set(['tags']));
   const [folded, setFolded] = useState(() => new Set());
@@ -105,7 +109,7 @@ export default function Sidebar({ width, snap, actions, selection, onSelectCommi
       return n;
     });
 
-  const locals = useMemo(() => snap.refs.local.filter((b) => match(b.name)), [snap, q]); // eslint-disable-line
+  const locals = useMemo(() => snap.refs.local.filter((b) => match(b.name)), [snap.refs, q]); // eslint-disable-line
   const remotesByName = useMemo(() => {
     const m = new Map(snap.remotes.map((r) => [r, []]));
     for (const r of snap.refs.remote) {
@@ -114,15 +118,16 @@ export default function Sidebar({ width, snap, actions, selection, onSelectCommi
       m.get(r.remote).push(r);
     }
     return m;
-  }, [snap, q]); // eslint-disable-line
+  }, [snap.refs, snap.remotes, q]); // eslint-disable-line
   const tags = snap.refs.tags.filter((t) => match(t.name));
   const stashes = snap.stashes.filter((s) => match(s.subject));
   const remoteCount = [...remotesByName.values()].reduce((n, l) => n + l.length, 0);
 
   const localTree = useMemo(() => buildTree(locals), [locals]);
+  const remoteTrees = useMemo(() => new Map([...remotesByName].map(([name, list]) => [name, buildTree(list, (r) => r.short)])), [remotesByName]);
   const gf = actions.graphFilter();
-  const soloing = gf.solo.length > 0;
-  const refState = (full) => ({ hidden: gf.hide.includes(full), solo: gf.solo.includes(full), dim: gf.hide.includes(full) || (soloing && !gf.solo.includes(full)) });
+  const [hidden, solo] = [new Set(gf.hide), new Set(gf.solo)];
+  const refState = (full) => ({ hidden: hidden.has(full), solo: solo.has(full), dim: hidden.has(full) || (solo.size > 0 && !solo.has(full)) });
   const eye = (full, isHead) => {
     const st = refState(full);
     if (isHead) return <span className="sb-eye-space" />; // so the counts line up in every row
@@ -274,7 +279,7 @@ export default function Sidebar({ width, snap, actions, selection, onSelectCommi
               </button>
             </div>
           )}
-          {[...remotesByName.entries()].map(([name, list]) => {
+          {[...remoteTrees].map(([name, tree]) => {
             const key = `remote:${name}`;
             const isFolded = !q && folded.has(key);
             return (
@@ -300,7 +305,7 @@ export default function Sidebar({ width, snap, actions, selection, onSelectCommi
                 </div>
                 {!isFolded && (
                   <Tree
-                    node={buildTree(list, (r) => r.short)}
+                    node={tree}
                     depth={1}
                     folded={folded}
                     toggleFold={toggleFold}

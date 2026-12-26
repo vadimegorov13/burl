@@ -796,8 +796,19 @@ pub fn delete_remote_tag(root: &Path, remote: &str, name: &str, progress: Progre
 
 // ---------------------------------------------------------------- remotes
 
+/// `git fetch` or `git pull` that also brings git's index of the history (the commit-graph) up to
+/// date, which makes the graph several times quicker to read in a long history. git keeps it inside
+/// .git and any git can use it. If your config says whether to write it, that stands.
+fn with_history_index(root: &Path, args: &[&str]) -> Vec<String> {
+    // looking this up isn't part of the fetch, so it's off this thread, where Git Output would list it
+    let look = || out_ok(root, &["config", "--get", "fetch.writeCommitGraph"], &[0, 1]).map(|r| r.code == 0).unwrap_or(true);
+    let chosen = std::thread::scope(|s| s.spawn(look).join().unwrap_or(true));
+    let extra: &[&str] = if chosen { &[] } else { &["-c", "fetch.writeCommitGraph=true"] };
+    extra.iter().chain(args).map(|s| s.to_string()).collect()
+}
+
 pub fn fetch(root: &Path, progress: Progress, background: bool) -> R<()> {
-    run(root, &["fetch", "--all", "--prune", "--progress"], Opts { progress, env: background_env(background), ..Default::default() }).map(|_| ())
+    run(root, &with_history_index(root, &["fetch", "--all", "--prune", "--progress"]), Opts { progress, env: background_env(background), ..Default::default() }).map(|_| ())
 }
 
 pub fn pull(root: &Path, mode: &str, progress: Progress, background: bool) -> R<Value> {
@@ -807,7 +818,7 @@ pub fn pull(root: &Path, mode: &str, progress: Progress, background: bool) -> R<
         "rebase" => args.push("--rebase"),
         _ => args.extend(["--no-rebase", "--ff"]),
     }
-    match run(root, &args, Opts { progress, env: background_env(background), ..Default::default() }) {
+    match run(root, &with_history_index(root, &args), Opts { progress, env: background_env(background), ..Default::default() }) {
         Ok(_) => Ok(json!({ "conflicts": false })),
         Err(e) => match repo_state(&git_dir(root)?) {
             Some(state) => Ok(json!({ "conflicts": true, "state": state, "message": e.message })),

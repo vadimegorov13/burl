@@ -123,7 +123,7 @@ export function MultiPanel({ snap, hashes, actions, onSelectCommit, onClear }) {
 export function ComparePanel({ root, snap, a, b, version, diffSpec, openDiff, setSiblings, onSelectCommit, onSwap, onClear }) {
   const [files, setFiles] = useState(null);
   const [error, setError] = useState(null);
-  const byHash = useMemo(() => new Map(snap.commits.map((c) => [c.hash, c])), [snap]);
+  const byHash = useMemo(() => new Map(snap.commits.map((c) => [c.hash, c])), [snap.commits]);
   const reload = b ? 0 : version;
 
   useEffect(() => {

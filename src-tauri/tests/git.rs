@@ -84,7 +84,7 @@ fn make_repo(base: &Path, name: &str) -> PathBuf {
 }
 
 fn snap(root: &Path) -> Value {
-    read::snapshot(root, 1500, &read::GraphFilter::default()).unwrap()
+    read::snapshot(root, 1500, &read::GraphFilter::default(), None).unwrap()
 }
 
 fn paths(list: &Value) -> Vec<String> {
@@ -859,7 +859,7 @@ fn graph_filters_hide_and_solo() {
         sh(&root, &["commit", "-q", "-m", &format!("on {b}")]);
     }
     sh(&root, &["checkout", "-q", "main"]);
-    let subs = |f: read::GraphFilter| -> Vec<String> { read::snapshot(&root, 100, &f).unwrap()["commits"].as_array().unwrap().iter().map(|c| c["subject"].as_str().unwrap().to_string()).collect() };
+    let subs = |f: read::GraphFilter| -> Vec<String> { read::snapshot(&root, 100, &f, None).unwrap()["commits"].as_array().unwrap().iter().map(|c| c["subject"].as_str().unwrap().to_string()).collect() };
     assert_eq!(subs(read::GraphFilter::default()).len(), 3);
     let hidden = subs(read::GraphFilter { hide: vec!["refs/heads/one".into()], solo: vec![] });
     assert!(!hidden.contains(&"on one".to_string()) && hidden.contains(&"on two".to_string()));
@@ -978,9 +978,11 @@ fn git_output_records_what_an_action_ran() {
     assert_eq!(commit.code, 0);
     assert!(commit.output.contains("first"), "what git printed: {}", commit.output);
     // after it finished, nothing more is recorded into it
-    let before = log::recent().len();
+    // (counted for this repository: other tests write to the log at the same time)
+    let mine = || log::recent().iter().filter(|e| e.root == root.to_string_lossy()).count();
+    let before = mine();
     snap(&root);
-    assert_eq!(log::recent().len(), before);
+    assert_eq!(mine(), before);
     // a failure keeps its exit code and message
     let rec = log::begin();
     let err = write::checkout(&root, "no-such-branch").unwrap_err();
@@ -1146,4 +1148,151 @@ fn counts_resolved_files_and_commits_only_on_one_branch() {
     assert_eq!(snap(&root)["resolved"], 2);
     write::abort_operation(&root).unwrap();
     assert_eq!(snap(&root)["resolved"], 0);
+}
+
+/// The git commands an action runs, as `git` was given them.
+fn ran(f: impl FnOnce()) -> Vec<String> {
+    let rec = burl_lib::git::log::begin();
+    f();
+    rec.finish("test", String::new(), false, 0, 0, None).map(|e| e.commands.into_iter().map(|c| c.args.join(" ")).collect()).unwrap_or_default()
+}
+
+#[test]
+fn history_is_read_again_only_when_a_branch_moves() {
+    let t = tmp();
+    let root = make_repo(&t.0, "r");
+    write_file(&root, "a.txt", "1\n");
+    sh(&root, &["add", "-A"]);
+    sh(&root, &["commit", "-qm", "One"]);
+    let all = read::GraphFilter::default();
+    let first = snap(&root);
+    let tag = first["history"].as_str().unwrap().to_string();
+    assert_eq!(first["commits"].as_array().unwrap().len(), 1);
+
+    write_file(&root, "a.txt", "2\n");
+    let logs = |list: Vec<String>| list.into_iter().filter(|c| c.starts_with("log ")).count();
+    let mut again = Value::Null;
+    let n = logs(ran(|| again = read::snapshot(&root, 1500, &all, Some(&tag)).unwrap()));
+    assert_eq!(n, 0, "a saved file doesn't make git read the history again");
+    assert_eq!(again["history"], tag.as_str());
+    assert!(again["commits"].is_null(), "and the commits aren't sent again");
+    assert_eq!(again["status"]["unstaged"].as_array().unwrap().len(), 1, "the change itself is there");
+    assert_eq!(again["more"], false);
+
+    sh(&root, &["commit", "-qam", "Two"]);
+    let moved = read::snapshot(&root, 1500, &all, Some(&tag)).unwrap();
+    assert_eq!(moved["commits"][0]["subject"], "Two");
+    assert_ne!(moved["history"], tag.as_str());
+
+    sh(&root, &["branch", "side", "HEAD~1"]);
+    sh(&root, &["checkout", "-q", "--detach", "side"]);
+    let detached = read::snapshot(&root, 1500, &all, moved["history"].as_str()).unwrap();
+    assert!(detached["commits"].is_array(), "HEAD on its own counts as a move");
+    let one = read::snapshot(&root, 1, &all, detached["history"].as_str()).unwrap();
+    assert_eq!((one["commits"].as_array().unwrap().len(), one["more"].as_bool()), (1, Some(true)), "a shorter history is another one");
+    let hidden = read::GraphFilter { hide: vec!["refs/heads/main".into(), "refs/heads/master".into()], solo: vec![] };
+    assert_eq!(read::snapshot(&root, 1500, &hidden, detached["history"].as_str()).unwrap()["commits"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn remotes_added_in_a_terminal_show_up() {
+    let t = tmp();
+    let root = make_repo(&t.0, "r");
+    assert_eq!(snap(&root)["remotes"], serde_json::json!([]));
+    sh(&root, &["remote", "add", "origin", "https://github.com/octo/app.git"]);
+    let s = snap(&root);
+    assert_eq!((&s["remotes"], &s["remoteUrls"]["origin"]), (&serde_json::json!(["origin"]), &serde_json::json!("https://github.com/octo/app.git")));
+    sh(&root, &["remote", "set-url", "origin", "https://github.com/octo/renamed.git"]);
+    assert_eq!(snap(&root)["remoteUrls"]["origin"], "https://github.com/octo/renamed.git");
+}
+
+#[test]
+fn a_commit_is_read_once_with_one_git() {
+    let t = tmp();
+    let root = make_repo(&t.0, "r");
+    write_file(&root, "a.txt", "1\n");
+    sh(&root, &["add", "-A"]);
+    sh(&root, &["commit", "-qm", "First\n\nWhy it matters.\n\n- and more"]);
+    write_file(&root, "b.txt", "1\n");
+    sh(&root, &["add", "-A"]);
+    sh(&root, &["commit", "-qm", "Second"]);
+    let (second, first) = (sh(&root, &["rev-parse", "HEAD"]).trim().to_string(), sh(&root, &["rev-parse", "HEAD~1"]).trim().to_string());
+    read::commit_details(&root, &first).unwrap(); // the first commit also asks for the empty tree
+    let n = ran(|| {
+        let d = read::commit_details(&root, &second).unwrap();
+        assert_eq!((d["subject"].as_str(), d["files"].as_array().unwrap().len(), d["base"].as_str()), (Some("Second"), 1, Some(first.as_str())));
+    });
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert!(ran(|| drop(read::commit_details(&root, &second).unwrap())).is_empty(), "the second look needs no git");
+    let spec = serde_json::json!({ "kind": "commit", "hash": second, "base": first, "path": "b.txt" });
+    let text = read::diff(&root, &spec).unwrap();
+    assert!(ran(|| assert_eq!(read::diff(&root, &spec).unwrap(), text)).is_empty());
+    assert_eq!(ran(|| drop(read::commit_details(&root, "HEAD").unwrap())).len(), 1, "a name that can move is asked for every time");
+
+    let mut list = Value::Null;
+    let n = ran(|| list = read::commit_messages(&root, &[first.clone(), second.clone(), first.clone()]).unwrap());
+    assert_eq!(n.len(), 1, "one git, however many messages");
+    assert_eq!(list[0]["message"], "First\n\nWhy it matters.\n\n- and more");
+    assert_eq!((&list[1]["subject"], &list[2]["hash"]), (&serde_json::json!("Second"), &serde_json::json!(first)));
+    assert!(read::commit_messages(&root, &["ab".repeat(20)]).is_err());
+}
+
+#[test]
+fn settings_are_asked_for_together() {
+    let t = tmp();
+    let root = make_repo(&t.0, "r");
+    sh(&root, &["config", "user.name", "Someone Else"]);
+    sh(&root, &["config", "--add", "user.email", "first@example.com"]);
+    sh(&root, &["config", "--add", "user.email", "last@example.com"]);
+    sh(&root, &["config", "branch.Feature/One.pushRemote", "origin"]);
+    let keys: Vec<String> = ["local:user.name", "local:user.email", "local:branch.Feature/One.pushRemote", "local:branch.feature/one.pushRemote", "local:tag.sort", "user.name"].map(String::from).to_vec();
+    let mut got = Value::Null;
+    let n = ran(|| got = read::get_config(Some(&root), &keys).unwrap());
+    assert_eq!(n.len(), 2, "one for the repository's own, one for everything: {n:?}");
+    assert_eq!((&got["local:user.name"], &got["user.name"]), (&serde_json::json!("Someone Else"), &serde_json::json!("Someone Else")));
+    let last = sh(&root, &["config", "--local", "--get", "user.email"]);
+    assert_eq!(got["local:user.email"].as_str(), Some(last.trim()), "the same one git gives");
+    assert_eq!(got["local:branch.Feature/One.pushRemote"], "origin");
+    assert!(got["local:branch.feature/one.pushRemote"].is_null() && got["local:tag.sort"].is_null());
+}
+
+#[test]
+fn both_sides_of_a_picture_and_names_with_line_breaks() {
+    use base64::Engine;
+    let t = tmp();
+    let root = make_repo(&t.0, "r");
+    let (one, two) = (vec![0u8, 10, 13, 255, 10], vec![9u8; 70_000]);
+    std::fs::write(root.join("a b.png"), &one).unwrap();
+    sh(&root, &["add", "-A"]);
+    sh(&root, &["commit", "-qm", "One"]);
+    std::fs::write(root.join("a b.png"), &two).unwrap();
+    sh(&root, &["commit", "-qam", "Two"]);
+    let (h, b) = (sh(&root, &["rev-parse", "HEAD"]).trim().to_string(), sh(&root, &["rev-parse", "HEAD~1"]).trim().to_string());
+    let bytes = |v: &Value| base64::engine::general_purpose::STANDARD.decode(v["data"].as_str().unwrap()).unwrap();
+    let mut pair = Value::Null;
+    let n = ran(|| pair = read::blob_pair(&root, &serde_json::json!({ "kind": "commit", "hash": h, "base": b, "path": "a b.png", "status": "M" })).unwrap());
+    assert_eq!(n.len(), 2, "{n:?}");
+    assert_eq!((bytes(&pair["old"]), bytes(&pair["new"])), (one, two));
+    let gone = read::blob_pair(&root, &serde_json::json!({ "kind": "commit", "hash": h, "base": b, "path": "nowhere.png", "status": "M" })).unwrap();
+    assert!(gone["old"].is_null() && gone["new"].is_null());
+}
+
+#[test]
+fn a_fetch_leaves_gits_index_of_the_history_unless_told_not_to() {
+    let t = tmp();
+    let from = make_repo(&t.0, "from");
+    write_file(&from, "a.txt", "1\n");
+    sh(&from, &["add", "-A"]);
+    sh(&from, &["commit", "-qm", "One"]);
+    let root = t.0.join("to");
+    sh(&t.0, &["clone", "-q", from.to_str().unwrap(), root.to_str().unwrap()]);
+    let info = root.join(".git").join("objects").join("info");
+    let indexed = || info.join("commit-graph").exists() || info.join("commit-graphs").exists();
+    sh(&root, &["config", "fetch.writeCommitGraph", "false"]);
+    burl_lib::git::write::fetch(&root, None, true).unwrap();
+    assert!(!indexed(), "your own setting stands");
+    sh(&root, &["config", "--unset", "fetch.writeCommitGraph"]);
+    burl_lib::git::write::fetch(&root, None, true).unwrap();
+    assert!(indexed());
+    assert!(sh(&root, &["config", "--local", "--list"]).lines().all(|l| !l.starts_with("fetch.writecommitgraph")), "and no setting is left behind");
 }

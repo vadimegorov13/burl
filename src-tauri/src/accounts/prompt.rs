@@ -38,7 +38,8 @@ const TOKEN_USERS: [&str; 7] = ["x-access-token", "oauth2", "x-token-auth", "x-b
 
 /// Only HTTPS prompts: Burl doesn't hand tokens to plain-HTTP remotes.
 pub fn parse(text: &str) -> Option<GitPrompt> {
-    let re = regex::Regex::new(r"(?i)^\s*(Username|Password) for '([^']+)'").unwrap();
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)^\s*(Username|Password) for '([^']+)'").unwrap());
+    let re = &*RE;
     let c = re.captures(text)?;
     let field = if c[1].eq_ignore_ascii_case("username") { Field::Username } else { Field::Password };
     let url = url::Url::parse(&c[2]).ok()?;

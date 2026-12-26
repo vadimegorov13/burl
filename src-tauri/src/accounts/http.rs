@@ -3,12 +3,26 @@
 //! permission, a wrong address.
 
 use serde_json::Value;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 pub const UA: &str = "Burl-Git-Client";
 
+fn builder() -> ureq::AgentBuilder {
+    ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).user_agent(UA)
+}
+
+/// For reading: one for the whole app, so the next request to a host goes over the connection
+/// that's already open instead of setting up a new one.
 pub fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).user_agent(UA).build()
+    static SHARED: LazyLock<ureq::Agent> = LazyLock::new(|| builder().max_idle_connections_per_host(6).build());
+    SHARED.clone()
+}
+
+/// For sending. A kept connection the host has closed meanwhile is only tried again for
+/// requests that send nothing, so these always start with a new one.
+fn sender() -> ureq::Agent {
+    builder().build()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -84,7 +98,7 @@ pub fn get(url: &str, auth: Auth, extra: &[(&str, &str)]) -> Result<Reply, ApiEr
 }
 
 pub fn post_json(url: &str, auth: Auth, extra: &[(&str, &str)], body: &Value) -> Result<Reply, ApiError> {
-    let mut req = agent().post(url).set("Accept", "application/json");
+    let mut req = sender().post(url).set("Accept", "application/json");
     for (k, v) in extra {
         req = req.set(k, v);
     }
@@ -97,7 +111,7 @@ pub fn post_json(url: &str, auth: Auth, extra: &[(&str, &str)], body: &Value) ->
 /// A form POST to an OAuth endpoint. Their error answers carry JSON too, so
 /// only a failed connection is an `Err`; otherwise the status and the body.
 pub fn post_form(url: &str, form: &[(&str, &str)]) -> Result<(u16, Value), ApiError> {
-    match agent().post(url).set("Accept", "application/json").send_form(form) {
+    match sender().post(url).set("Accept", "application/json").send_form(form) {
         Ok(r) => {
             let code = r.status();
             Ok((code, r.into_json().unwrap_or(Value::Null)))

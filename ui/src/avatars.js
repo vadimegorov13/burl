@@ -33,7 +33,7 @@ export function clearAvatars() {
   bump();
 }
 
-/** Emails not yet asked about for this repo (and marks them asked). */
+/** Emails without a picture and not yet asked about for this repo (and marks them asked). */
 export function takeUnrequested(root, emails) {
   const out = [];
   for (const raw of emails) {
@@ -41,7 +41,7 @@ export function takeUnrequested(root, emails) {
     const key = `${root}\0${e}`;
     if (e && !requested.has(key)) {
       requested.add(key);
-      out.push(e);
+      if (!urls.has(e)) out.push(e); // another repository's authors may have brought it already
     }
   }
   return out;

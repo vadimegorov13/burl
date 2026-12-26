@@ -1,12 +1,12 @@
 //! Reading a repository: history, refs, status, diffs, blame, file history,
 //! conflicts, submodules, LFS, bisect and the reflog.
 
-use super::{out, out_ok, run, run_raw, safe_join, GitError, Opts, R};
+use super::{cache, out, out_ok, run, run_raw, safe_join, GitError, Opts, R};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 pub fn repo_root(dir: &str) -> R<String> {
     let p = Path::new(dir);
@@ -20,7 +20,7 @@ pub fn repo_root(dir: &str) -> R<String> {
 }
 
 pub fn git_dir(root: &Path) -> R<PathBuf> {
-    Ok(PathBuf::from(out(root, &["rev-parse", "--absolute-git-dir"])?.trim()))
+    cache::git_dir(root, || Ok(PathBuf::from(out(root, &["rev-parse", "--absolute-git-dir"])?.trim())))
 }
 
 pub fn head_hash(root: &Path) -> R<Option<String>> {
@@ -127,9 +127,9 @@ impl GraphFilter {
     }
 }
 
-pub fn log(root: &Path, limit: usize, has_head: bool, filter: &GraphFilter, known: &HashMap<String, bool>) -> R<Vec<Commit>> {
+pub fn log(root: &Path, limit: usize, has_head: bool, filter: &GraphFilter, known: &HashSet<&str>) -> R<Vec<Commit>> {
     let mut args: Vec<String> = vec!["log".into(), "--date-order".into(), format!("-n{limit}"), format!("--format={LOG_FORMAT}")];
-    let solo: Vec<&String> = filter.solo.iter().filter(|r| known.contains_key(*r)).collect();
+    let solo: Vec<&String> = filter.solo.iter().filter(|r| known.contains(r.as_str())).collect();
     if !solo.is_empty() {
         for r in solo {
             args.push(r.clone());
@@ -208,10 +208,10 @@ pub fn remotes(root: &Path) -> R<Vec<String>> {
     Ok(out(root, &["remote"])?.lines().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
 }
 
-pub fn refs(root: &Path, remote_names: &[String]) -> R<Value> {
+/// Every branch, remote branch and tag, as `parse_refs` reads them.
+fn refs_text(root: &Path) -> R<String> {
     let fmt = "%(refname)%1f%(objectname)%1f%(*objectname)%1f%(upstream)%1f%(upstream:track,nobracket)%1f%(HEAD)%1f%(symref)%1e";
-    let s = out(root, &["for-each-ref", &format!("--format={fmt}"), "refs/heads", "refs/remotes", "refs/tags"])?;
-    Ok(parse_refs(&s, remote_names))
+    out(root, &["for-each-ref", &format!("--format={fmt}"), "refs/heads", "refs/remotes", "refs/tags"])
 }
 
 /// How two commits relate: `ahead` is how many commits `a` has that `b` doesn't,
@@ -301,7 +301,7 @@ pub fn only_on(root: &Path, branch: &str, twin: Option<&str>) -> R<i64> {
 /// Files whose conflicts have been resolved (staged) in the merge, rebase step or cherry-pick under way.
 fn resolved_count(root: &Path) -> usize {
     let s = out(root, &["ls-files", "--resolve-undo", "-z"]).unwrap_or_default();
-    s.split('\0').filter_map(|l| l.split_once('\t').map(|x| x.1)).collect::<std::collections::HashSet<_>>().len()
+    s.split('\0').filter_map(|l| l.split_once('\t').map(|x| x.1)).collect::<HashSet<_>>().len()
 }
 
 pub fn stashes(root: &Path) -> R<Value> {
@@ -474,8 +474,9 @@ pub fn worktrees(root: &Path, include_self: bool) -> R<Vec<Value>> {
 // ---------------------------------------------------------------- remotes & hosts
 
 pub fn remote_urls(root: &Path) -> Vec<(String, String)> {
-    let mut urls: Vec<(String, String)> = vec![];
-    if let Ok(r) = out_ok(root, &["remote", "-v"], &[0, 128]) {
+    cache::remote_urls(root, || {
+        let r = out_ok(root, &["remote", "-v"], &[0, 128]).ok()?;
+        let mut urls: Vec<(String, String)> = vec![];
         for line in r.stdout.lines() {
             let mut it = line.split_whitespace();
             if let (Some(n), Some(u)) = (it.next(), it.next()) {
@@ -484,18 +485,19 @@ pub fn remote_urls(root: &Path) -> Vec<(String, String)> {
                 }
             }
         }
-    }
-    urls
+        Some(urls)
+    })
 }
 
+static OWNER_RE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"[:/]([^/:]+)/[^/]+?(?:\.git)?/?$").unwrap());
+static SLUG_RE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?i)github\.com[:/]+([^/\s]+)/([^/\s]+?)(?:\.git)?/?$").unwrap());
+
 pub fn parse_remote_owner(url: &str) -> Option<String> {
-    let re = regex::Regex::new(r"[:/]([^/:]+)/[^/]+?(?:\.git)?/?$").unwrap();
-    re.captures(url).map(|c| c[1].to_string())
+    OWNER_RE.captures(url).map(|c| c[1].to_string())
 }
 
 pub fn parse_github_slug(url: &str) -> Option<String> {
-    let re = regex::Regex::new(r"(?i)github\.com[:/]+([^/\s]+)/([^/\s]+?)(?:\.git)?/?$").unwrap();
-    re.captures(url).map(|c| format!("{}/{}", &c[1], &c[2]))
+    SLUG_RE.captures(url).map(|c| format!("{}/{}", &c[1], &c[2]))
 }
 
 // ---------------------------------------------------------------- summaries (repository list)
@@ -513,16 +515,14 @@ pub fn summary(dir: &str) -> Value {
     let urls = remote_urls(p);
     let url = urls.iter().find(|(n, _)| n == "origin").or(urls.first()).map(|(_, u)| u.clone());
     let slug = urls.iter().find_map(|(_, u)| parse_github_slug(u));
-    let mut seen: Vec<(String, String)> = vec![];
-    for f in st.staged.iter().chain(st.unstaged.iter()) {
-        let path = f["path"].as_str().unwrap_or("").to_string();
-        if !seen.iter().any(|(p, _)| *p == path) {
-            seen.push((path, f["status"].as_str().unwrap_or("").to_string()));
-        }
-    }
+    // a file both staged and changed since counts once, as it's staged
+    let mut seen = HashSet::new();
     let (mut modified, mut added, mut deleted) = (0, 0, 0);
-    for (_, s) in &seen {
-        match s.as_str() {
+    for f in st.staged.iter().chain(st.unstaged.iter()) {
+        if !seen.insert(f["path"].as_str().unwrap_or("")) {
+            continue;
+        }
+        match f["status"].as_str().unwrap_or("") {
             "A" | "?" => added += 1,
             "D" => deleted += 1,
             _ => modified += 1,
@@ -720,35 +720,32 @@ pub fn bisect_state(root: &Path, dir: &Path) -> Value {
 
 // ---------------------------------------------------------------- snapshot
 
-pub fn snapshot(root: &Path, limit: usize, filter: &GraphFilter) -> R<Value> {
+/// Everything the repository view shows. `have` is the `history` of the commits the interface
+/// already has: when they're still the same, `commits` is left out.
+///
+/// git runs as much at once as it can: only the log waits, for the branches it's about.
+pub fn snapshot(root: &Path, limit: usize, filter: &GraphFilter, have: Option<&str>) -> R<Value> {
     let dir = git_dir(root)?;
-    let head = head_hash(root)?;
-    let remote_names = remotes(root)?;
-    let urls = remote_urls(root);
-    let mut remote_urls = Map::new();
-    for (n, u) in &urls {
-        remote_urls.insert(n.clone(), json!(u));
-    }
-    let ref_list = refs(root, &remote_names)?;
-    let mut known: HashMap<String, bool> = HashMap::new();
-    for b in ref_list["local"].as_array().unwrap() {
-        known.insert(format!("refs/heads/{}", b["name"].as_str().unwrap_or("")), true);
-    }
-    for b in ref_list["remote"].as_array().unwrap() {
-        known.insert(format!("refs/remotes/{}", b["name"].as_str().unwrap_or("")), true);
-    }
-    for t in ref_list["tags"].as_array().unwrap() {
-        known.insert(format!("refs/tags/{}", t["name"].as_str().unwrap_or("")), true);
-    }
-    let (commits, st, stash_list, wts, subs) = std::thread::scope(|s| {
-        let a = s.spawn(|| log(root, limit, head.is_some(), filter, &known));
+    let (head, urls, text, st, stash_list, wts, subs, history) = std::thread::scope(|s| {
         let b = s.spawn(|| status(root));
         let c = s.spawn(|| stashes(root));
         let d = s.spawn(|| worktrees(root, false).unwrap_or_default());
         let e = s.spawn(|| submodules(root));
-        (a.join().unwrap(), b.join().unwrap(), c.join().unwrap(), d.join().unwrap(), e.join().unwrap())
+        let f = s.spawn(|| remote_urls(root));
+        let g = s.spawn(|| head_hash(root));
+        let text = refs_text(root);
+        let head = g.join().unwrap();
+        let history = match (&head, &text) {
+            (Ok(head), Ok(text)) => Some(history(root, &dir, limit, head.as_deref(), filter, text)),
+            _ => None,
+        };
+        (head, f.join().unwrap(), text, b.join().unwrap(), c.join().unwrap(), d.join().unwrap(), e.join().unwrap(), history)
     });
-    let commits = commits?;
+    let (head, text) = (head?, text?);
+    let history = history.expect("the history was read once HEAD and the branches were")?;
+    let remote_names: Vec<String> = urls.iter().map(|(n, _)| n.clone()).collect();
+    let remote_urls: Map<String, Value> = urls.into_iter().map(|(n, u)| (n, json!(u))).collect();
+    let ref_list = parse_refs(&text, &remote_names);
     let st = st?;
     let state = repo_state(&dir);
     let merge_message = match state {
@@ -756,7 +753,8 @@ pub fn snapshot(root: &Path, limit: usize, filter: &GraphFilter) -> R<Value> {
         _ => None,
     };
     let rebase = if state == Some("rebase") { rebase_progress(&dir) } else { Value::Null };
-    let count = commits.len();
+    let count = history.commits.len();
+    let commits = if have == Some(history.tag.as_str()) { Value::Null } else { serde_json::to_value(&history.commits).unwrap_or(Value::Null) };
     Ok(json!({
         "root": root.to_string_lossy(),
         "head": head,
@@ -765,6 +763,7 @@ pub fn snapshot(root: &Path, limit: usize, filter: &GraphFilter) -> R<Value> {
         "ahead": st.branch.ahead,
         "behind": st.branch.behind,
         "commits": commits,
+        "history": history.tag,
         "refs": ref_list,
         "remotes": remote_names,
         "remoteUrls": remote_urls,
@@ -782,6 +781,16 @@ pub fn snapshot(root: &Path, limit: usize, filter: &GraphFilter) -> R<Value> {
         "more": count >= limit,
         "filtered": !filter.hide.is_empty() || !filter.solo.is_empty(),
     }))
+}
+
+/// The log, or the one from last time when no branch, tag or HEAD has moved since.
+fn history(root: &Path, dir: &Path, limit: usize, head: Option<&str>, filter: &GraphFilter, refs: &str) -> R<std::sync::Arc<cache::History>> {
+    let shallow = format!("{:?}", cache::stamp(&dir.join("shallow")));
+    let key = cache::tag(&[&limit.to_string(), head.unwrap_or(""), &filter.hide.join("\0"), &filter.solo.join("\0"), &shallow, refs]);
+    cache::history(root, key, || {
+        let known: HashSet<&str> = refs.split('\x1e').filter_map(|r| r.trim_start_matches('\n').split('\x1f').next()).filter(|r| !r.is_empty()).collect();
+        log(root, limit, head.is_some(), filter, &known)
+    })
 }
 
 /// Where a paused rebase is: step n of m, and the commit it stopped at.
@@ -815,12 +824,23 @@ pub fn parse_name_status(stdout: &str) -> Vec<Value> {
     files
 }
 
+/// A commit's message, files and signature. A signature that can't be checked now may be
+/// later (when you import the key), so only settled answers are kept.
 pub fn commit_details(root: &Path, hash: &str) -> R<Value> {
-    let fmt = "%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%cn%x1f%ce%x1f%ct%x1f%B";
-    let s = out(root, &["show", "-s", &format!("--format={fmt}"), hash, "--"])?;
-    let f: Vec<&str> = s.splitn(9, '\x1f').collect();
+    if !cache::is_hash(hash) {
+        return read_commit(root, hash);
+    }
+    cache::kept(root, &format!("details {hash}"), |v| v["signature"].is_null() || v["signature"]["status"] == "G", || read_commit(root, hash))
+}
+
+fn read_commit(root: &Path, hash: &str) -> R<Value> {
+    // %G? only asks gpg or ssh when the commit is signed. The files are what changed since the first parent.
+    let fmt = "%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%cn%x1f%ce%x1f%ct%x1f%G?%x1f%GS%x1f%GK%x1f%B";
+    let s = out(root, &["-c", "log.showRoot=true", "show", &format!("--format={fmt}"), "--name-status", "-z", "-M", "-m", "--first-parent", hash, "--"])?;
+    let (about, changed) = s.split_once('\0').unwrap_or((&s, ""));
+    let f: Vec<&str> = about.splitn(12, '\x1f').collect();
     let get = |i: usize| f.get(i).copied().unwrap_or("");
-    let message = get(8).trim_end().to_string();
+    let message = get(11).trim_end().to_string();
     let (subject, description) = match message.find('\n') {
         Some(i) => (message[..i].to_string(), message[i + 1..].trim_start_matches('\n').to_string()),
         None => (message.clone(), String::new()),
@@ -831,7 +851,7 @@ pub fn commit_details(root: &Path, hash: &str) -> R<Value> {
         None => empty_tree(root)?,
     };
     let h = get(0).to_string();
-    let mut files = parse_name_status(&out(root, &["diff", "--name-status", "-z", "-M", &base, &h, "--"])?);
+    let mut files = parse_name_status(changed.trim_start_matches('\n'));
     // A stash keeps untracked files in a third parent: list them too.
     let is_stash = parents.len() == 3 && (subject.starts_with("WIP on ") || subject.starts_with("On "));
     if is_stash {
@@ -842,20 +862,32 @@ pub fn commit_details(root: &Path, hash: &str) -> R<Value> {
             }
         }
     }
-    // Signature (only asks gpg/ssh when the commit is signed).
-    let mut signature = Value::Null;
-    if let Ok(sig) = out(root, &["show", "-s", "--format=%G?%x1f%GS%x1f%GK", &h, "--"]) {
-        let p: Vec<&str> = sig.trim_end().split('\x1f').collect();
-        let code = p.first().copied().unwrap_or("N");
-        if code != "N" && !code.is_empty() {
-            signature = json!({ "status": code, "signer": p.get(1).copied().unwrap_or(""), "key": p.get(2).copied().unwrap_or("") });
-        }
-    }
+    let signature = match get(8) {
+        "" | "N" => Value::Null,
+        code => json!({ "status": code, "signer": get(9), "key": get(10) }),
+    };
     Ok(json!({
         "hash": h, "parents": parents, "author": get(2), "email": get(3), "time": get(4).parse::<i64>().unwrap_or(0),
         "committer": get(5), "committerEmail": get(6), "committerTime": get(7).parse::<i64>().unwrap_or(0),
         "subject": subject, "description": description, "files": files, "base": base, "stash": is_stash, "signature": signature,
     }))
+}
+
+/// The whole messages of several commits, in the order asked for.
+pub fn commit_messages(root: &Path, hashes: &[String]) -> R<Value> {
+    if hashes.is_empty() {
+        return Ok(json!([]));
+    }
+    let mut args: Vec<String> = ["show", "-s", "-z", "--format=%H%x1f%B"].map(String::from).to_vec();
+    args.extend(hashes.iter().cloned());
+    args.push("--".into());
+    let s = out(root, &args)?;
+    let of: HashMap<&str, &str> = s.split('\0').filter_map(|r| r.trim_start_matches('\n').split_once('\x1f')).collect();
+    let list = hashes.iter().map(|h| {
+        let message = of.get(h.as_str()).ok_or_else(|| GitError::msg(format!("Commit {} wasn’t found.", h.chars().take(7).collect::<String>())))?.trim_end();
+        Ok(json!({ "hash": h, "subject": message.lines().next().unwrap_or(""), "message": message }))
+    });
+    Ok(Value::Array(list.collect::<R<Vec<Value>>>()?))
 }
 
 const MAX_DIFF_BYTES: usize = 4 * 1024 * 1024;
@@ -865,7 +897,18 @@ fn s<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
     v.get(k).and_then(|x| x.as_str()).filter(|x| !x.is_empty())
 }
 
+/// A file's diff. Between two commits it's always the same, so those are kept.
 pub fn diff(root: &Path, spec: &Value) -> R<Value> {
+    let fixed = |k: &str| s(spec, k).map_or(true, cache::is_hash);
+    if s(spec, "kind") == Some("commit") && s(spec, "hash").is_some() && fixed("hash") && fixed("base") {
+        let part = |k: &str| spec[k].to_string();
+        let key = format!("diff {} {} {} {} {} {}", part("hash"), part("base"), part("path"), part("origPath"), part("ignoreWhitespace"), part("context"));
+        return cache::kept(root, &key, |_| true, || read_diff(root, spec));
+    }
+    read_diff(root, spec)
+}
+
+fn read_diff(root: &Path, spec: &Value) -> R<Value> {
     let kind = s(spec, "kind").unwrap_or("");
     let p = s(spec, "path").unwrap_or("");
     let orig = s(spec, "origPath");
@@ -925,7 +968,48 @@ pub fn diff(root: &Path, spec: &Value) -> R<Value> {
     Ok(json!({ "text": r.stdout }))
 }
 
+/// Several blobs with two gits, however many there are: one for their sizes, one for what's in
+/// them. `None` for one that isn't there, empty for one too big to show.
+fn blobs_at(root: &Path, specs: &[String]) -> Vec<Option<Vec<u8>>> {
+    // they're asked for one to a line, so a name with a line break in it goes on its own
+    if specs.iter().any(|s| s.contains('\n')) {
+        return specs.iter().map(|s| single_blob(root, s)).collect();
+    }
+    let ask = |list: &[&String], how: &str| {
+        let input: String = list.iter().map(|s| format!("{s}\n")).collect();
+        run_raw(root, &["cat-file", how], Opts { input: Some(input.into_bytes()), ..Default::default() }).map(|r| r.stdout).unwrap_or_default()
+    };
+    let all: Vec<&String> = specs.iter().collect();
+    let sizes = ask(&all, "--batch-check");
+    let sizes = String::from_utf8_lossy(&sizes).into_owned();
+    // "<hash> blob <size>", or "<what was asked> missing"
+    let sizes: Vec<Option<usize>> = sizes.lines().map(|l| l.rsplit_once(" blob ").and_then(|(_, n)| n.parse().ok())).collect();
+    if sizes.len() != specs.len() {
+        return specs.iter().map(|s| single_blob(root, s)).collect();
+    }
+    let wanted: Vec<&String> = specs.iter().zip(&sizes).filter(|(_, n)| n.is_some_and(|n| n <= MAX_BLOB_BYTES)).map(|(s, _)| s).collect();
+    let text = if wanted.is_empty() { vec![] } else { ask(&wanted, "--batch") };
+    let mut at = 0;
+    sizes
+        .into_iter()
+        .map(|size| {
+            let size = size?;
+            if size > MAX_BLOB_BYTES {
+                return Some(Vec::new());
+            }
+            // a header line, the bytes, a line break
+            let start = at + text.get(at..)?.iter().position(|&b| b == b'\n')? + 1;
+            at = start + size + 1;
+            text.get(start..start + size).map(<[u8]>::to_vec)
+        })
+        .collect()
+}
+
 fn blob_at(root: &Path, spec: &str) -> Option<Vec<u8>> {
+    blobs_at(root, &[spec.to_string()]).pop().flatten()
+}
+
+fn single_blob(root: &Path, spec: &str) -> Option<Vec<u8>> {
     let size = out(root, &["cat-file", "-s", spec]).ok()?.trim().parse::<usize>().ok()?;
     if size > MAX_BLOB_BYTES {
         return Some(Vec::new());
@@ -969,27 +1053,35 @@ pub fn blob_pair(root: &Path, spec: &Value) -> R<Value> {
         }
         std::fs::read(full).ok()
     };
+    // where each side is: in git (by name), in the folder, or nowhere
+    enum At {
+        Git(String),
+        Folder,
+        Nowhere,
+    }
+    let unless = |gone: bool, at: At| if gone { At::Nowhere } else { at };
     let (old, new) = match kind {
         "unstaged" => {
             let untracked = spec.get("untracked").and_then(|v| v.as_bool()).unwrap_or(false) || status == "?";
-            (if untracked { None } else { blob_at(root, &format!(":{p}")) }, if status == "D" { None } else { working() })
+            (unless(untracked, At::Git(format!(":{p}"))), unless(status == "D", At::Folder))
         }
-        "staged" => (if status == "A" { None } else { blob_at(root, &format!("HEAD:{orig}")) }, if status == "D" { None } else { blob_at(root, &format!(":{p}")) }),
+        "staged" => (unless(status == "A", At::Git(format!("HEAD:{orig}"))), unless(status == "D", At::Git(format!(":{p}")))),
         "commit" => {
             let h = s(spec, "hash").unwrap_or("HEAD");
-            let old = match (status, s(spec, "base")) {
-                ("A", _) => None,
-                (_, Some(b)) => blob_at(root, &format!("{b}:{orig}")),
-                _ => None,
-            };
-            (old, if status == "D" { None } else { blob_at(root, &format!("{h}:{p}")) })
+            let old = s(spec, "base").map(|b| At::Git(format!("{b}:{orig}"))).unwrap_or(At::Nowhere);
+            (unless(status == "A", old), unless(status == "D", At::Git(format!("{h}:{p}"))))
         }
-        "worktree" => {
-            let b = s(spec, "base").unwrap_or("HEAD");
-            (blob_at(root, &format!("{b}:{orig}")), if status == "D" { None } else { working() })
-        }
+        "worktree" => (At::Git(format!("{}:{orig}", s(spec, "base").unwrap_or("HEAD"))), unless(status == "D", At::Folder)),
         _ => return Err(GitError::msg(format!("Unknown diff kind {kind}"))),
     };
+    let names: Vec<String> = [&old, &new].into_iter().filter_map(|a| if let At::Git(n) = a { Some(n.clone()) } else { None }).collect();
+    let mut from_git = blobs_at(root, &names).into_iter();
+    let mut read = |at: At| match at {
+        At::Git(_) => from_git.next().flatten(),
+        At::Folder => working(),
+        At::Nowhere => None,
+    };
+    let (old, new) = (read(old), read(new));
     Ok(json!({ "old": blob_value(old), "new": blob_value(new) }))
 }
 
@@ -997,8 +1089,13 @@ pub fn blob_pair(root: &Path, spec: &Value) -> R<Value> {
 
 /// The three versions of a conflicted file and the working copy with its markers.
 pub fn conflict_file(root: &Path, path: &str) -> R<Value> {
-    let text = |stage: u8| -> Value {
-        match blob_at(root, &format!(":{stage}:{path}")) {
+    let specs: Vec<String> = (1..=3).map(|stage| format!(":{stage}:{path}")).collect();
+    let (mut sides, labels) = std::thread::scope(|s| {
+        let l = s.spawn(|| conflict_labels(root));
+        (blobs_at(root, &specs).into_iter(), l.join().unwrap())
+    });
+    let mut text = || -> Value {
+        match sides.next().flatten() {
             Some(b) => {
                 if b.iter().take(8000).any(|&c| c == 0) {
                     json!({ "binary": true, "size": b.len() })
@@ -1022,7 +1119,7 @@ pub fn conflict_file(root: &Path, path: &str) -> R<Value> {
         }
         Err(_) => Value::Null,
     };
-    Ok(json!({ "path": path, "base": text(1), "ours": text(2), "theirs": text(3), "working": working, "labels": conflict_labels(root)? }))
+    Ok(json!({ "path": path, "base": text(), "ours": text(), "theirs": text(), "working": working, "labels": labels? }))
 }
 
 fn subject_of(root: &Path, rev: &str) -> Option<String> {
@@ -1042,8 +1139,8 @@ pub fn conflict_labels(root: &Path) -> R<Value> {
         Some("merge") => {
             let theirs = std::fs::read_to_string(dir.join("MERGE_HEAD")).ok().map(|s| s.lines().next().unwrap_or("").to_string()).unwrap_or_default();
             let msg = read_git_file(&dir, "MERGE_MSG").unwrap_or_default();
-            let re = regex::Regex::new(r"Merge (?:remote-tracking )?branch '([^']+)'").unwrap();
-            let name = re.captures(&msg).map(|c| c[1].to_string()).unwrap_or_else(|| short_name(root, &theirs));
+            static MERGED_RE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"Merge (?:remote-tracking )?branch '([^']+)'").unwrap());
+            let name = MERGED_RE.captures(&msg).map(|c| c[1].to_string()).unwrap_or_else(|| short_name(root, &theirs));
             json!({ "state": "merge", "ours": head_label, "oursHint": "your branch", "theirs": name, "theirsHint": "being merged in" })
         }
         Some("rebase") => {
@@ -1093,7 +1190,15 @@ pub fn file_history(root: &Path, path: &str, limit: usize) -> R<Value> {
     Ok(Value::Array(list))
 }
 
+/// Who last changed each line. At a commit that never changes, and it's slow to work out, so it's kept.
 pub fn blame(root: &Path, path: &str, rev: Option<&str>) -> R<Value> {
+    match rev.filter(|r| cache::is_hash(r)) {
+        Some(r) => cache::kept(root, &format!("blame {r} {path}"), |_| true, || read_blame(root, path, rev)),
+        None => read_blame(root, path, rev),
+    }
+}
+
+fn read_blame(root: &Path, path: &str, rev: Option<&str>) -> R<Value> {
     let mut args: Vec<String> = vec!["blame".into(), "--porcelain".into(), "-M".into(), "-C".into()];
     if let Some(r) = rev {
         args.push(r.into());
@@ -1215,6 +1320,13 @@ pub fn search_commits(root: &Path, query: &Value) -> R<Value> {
 
 /// Files at a commit, for browsing the whole tree.
 pub fn tree_files(root: &Path, rev: &str) -> R<Value> {
+    if cache::is_hash(rev) {
+        return cache::kept(root, &format!("tree {rev}"), |_| true, || read_tree(root, rev));
+    }
+    read_tree(root, rev)
+}
+
+fn read_tree(root: &Path, rev: &str) -> R<Value> {
     let s = out(root, &["ls-tree", "-r", "-z", "--long", rev])?;
     let mut list = vec![];
     for rec in s.split('\0').filter(|x| !x.is_empty()) {
@@ -1234,24 +1346,36 @@ pub fn file_at(root: &Path, rev: &str, path: &str) -> R<Value> {
     Ok(json!({ "text": String::from_utf8_lossy(&b), "size": b.len() }))
 }
 
+/// A setting's name as git lists it: the part in the middle keeps its capitals, the rest hasn't any.
+fn config_name(key: &str) -> String {
+    match (key.find('.'), key.rfind('.')) {
+        (Some(a), Some(b)) if a != b => format!("{}{}{}", key[..a].to_lowercase(), &key[a..b], key[b..].to_lowercase()),
+        _ => key.to_lowercase(),
+    }
+}
+
+/// Several settings (`name`, `global:name` or `local:name`), with one git for each place they're
+/// asked from rather than one for each setting.
 pub fn get_config(root: Option<&Path>, keys: &[String]) -> R<Value> {
     let cwd = root.map(|p| p.to_path_buf()).unwrap_or_else(|| dirs::home_dir().unwrap_or_else(|| PathBuf::from("/")));
+    let mut places: HashMap<Option<&str>, HashMap<String, String>> = HashMap::new();
     let mut m = Map::new();
     for k in keys {
         let (scope, key) = match k.split_once(':') {
             Some((s, k)) => (Some(s), k),
             None => (None, k.as_str()),
         };
-        let mut args: Vec<&str> = vec!["config"];
-        match scope {
-            Some("global") => args.push("--global"),
-            Some("local") => args.push("--local"),
-            _ => {}
-        }
-        args.push("--get");
-        args.push(key);
-        let v = out_ok(&cwd, &args, &[0, 1, 128]).ok().filter(|r| r.code == 0).map(|r| r.stdout.trim().to_string());
-        m.insert(k.clone(), v.map(Value::from).unwrap_or(Value::Null));
+        let all = places.entry(scope).or_insert_with(|| {
+            let args: &[&str] = match scope {
+                Some("global") => &["config", "--global", "--list", "-z"],
+                Some("local") => &["config", "--local", "--list", "-z"],
+                _ => &["config", "--list", "-z"],
+            };
+            let text = out_ok(&cwd, args, &[0, 1, 128]).ok().filter(|r| r.code == 0).map(|r| r.stdout).unwrap_or_default();
+            // one given twice counts the last time, as it does for git
+            text.split('\0').filter(|r| !r.is_empty()).map(|r| r.split_once('\n').unwrap_or((r, ""))).map(|(k, v)| (k.to_string(), v.trim().to_string())).collect()
+        });
+        m.insert(k.clone(), all.get(&config_name(key)).cloned().map(Value::from).unwrap_or(Value::Null));
     }
     Ok(Value::Object(m))
 }

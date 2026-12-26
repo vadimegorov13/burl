@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { app } from '../api.js';
 import { ui } from '../ui.js';
-import { Icon, Spinner } from './common.jsx';
+import { Icon, Picture, Spinner } from './common.jsx';
 import { Select, Toggle } from './Dropdown.jsx';
 import { KINDS, kindInfo, tokenUrl, TOKEN_HELP, TOKEN_PLACEHOLDER, siteName, SOURCE_LABEL, gitTargets, cliOffers, cleanHost } from '../lib/accounts.js';
 import { keychainName } from '../platform.js';
@@ -18,7 +18,7 @@ export function AccountAvatar({ account, size = 36 }) {
   const [failed, setFailed] = useState(false);
   const style = { width: size, height: size };
   if (account && account.avatarUrl && !failed) {
-    return <img className="acct-avatar" src={account.avatarUrl} alt="" style={style} onError={() => setFailed(true)} />;
+    return <Picture className="acct-avatar" src={account.avatarUrl} size={size} style={style} onError={() => setFailed(true)} />;
   }
   return (
     <span className="acct-avatar acct-avatar-icon" style={style}>

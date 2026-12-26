@@ -2,9 +2,6 @@
 // here (not in a component) so they survive switching tabs and views: when a
 // panel isn't showing them, their elements are parked off-screen and keep
 // receiving output.
-import { Terminal } from '@xterm/xterm';
-import { FitAddon } from '@xterm/addon-fit';
-import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
 import { app, on } from './api.js';
 import { isMac, isWindows } from './platform.js';
@@ -88,10 +85,11 @@ const creating = new Set();
 
 /** Start a new shell for `root`. `host` is where to show it (else it's parked). */
 export async function createSession(root, host) {
+  const { Terminal, FitAddon, WebLinksAddon } = await import('./xterm.js');
   const r = ensure(root);
   const el = document.createElement('div');
   el.className = 'term-host';
-  if (host) host.appendChild(el);
+  if (host && host.isConnected) host.appendChild(el);
   else parkElement(el);
   const term = new Terminal({
     fontFamily: '"SF Mono", ui-monospace, Menlo, Monaco, monospace',

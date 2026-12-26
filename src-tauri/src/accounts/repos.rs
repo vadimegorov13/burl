@@ -106,12 +106,13 @@ impl Accounts {
             handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("Something went wrong while loading.".into()))).collect()
         });
         let mut repos: Vec<Value> = vec![];
+        let mut seen = std::collections::HashSet::new();
         let mut errors = vec![];
         for (a, r) in list.iter().zip(results) {
             match r {
                 Ok(rows) => {
                     for mut row in rows {
-                        if repos.iter().any(|x| x["url"] == row["url"]) {
+                        if !seen.insert(row["url"].as_str().unwrap_or("").to_string()) {
                             continue;
                         }
                         row["kind"] = json!(a.kind);

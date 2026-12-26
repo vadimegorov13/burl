@@ -77,6 +77,20 @@ Motion says what just happened or where something came from. It's quick, quiet, 
 
 `tests/ui/motion.test.mjs` holds these rules, and `make probe` checks them in a real web view.
 
+## Speed
+
+Starting git costs far more than reading its answer (about 13ms each on a Mac), so what counts is how often it starts.
+
+- **One question, one git.** Ask for many things together (`commitMessages`, `getConfig`, `summaries`) rather than in a loop. Things that don't depend on each other run at the same time (`read::snapshot`).
+- **What rarely changes is kept** (`src-tauri/src/git/cache.rs`), each with its own rule for when it stops being true. What a full commit hash names never changes: details, diffs, files, blame. The history is the same until a branch, tag or HEAD moves. Remote addresses are the same until a config file changes. Uncommitted work is never kept. Nothing is written to disk.
+- **The history isn't sent twice.** A snapshot's `history` names its list of commits; the window sends it back, and gets the commits only when they're others.
+- **What didn't change stays the same object** (`lib/keep.js`), so a screen that's drawn from it has nothing to do. `RepoRow` and `Sidebar` are `memo`: give them the same handlers each time, not new ones.
+- **Look things up in a `Map` or a `Set`** when it happens for every row; `includes` and `find` in a loop over a list go slow with the square of its length.
+- **git's own index of the history** (the commit-graph) is brought up to date by each fetch and pull, unless `fetch.writeCommitGraph` is set. Any git can use it.
+- **Heavy parts load when they're needed**: the terminal with the first terminal, the highlighter just after the window has drawn (`import()`; `build.mjs` makes files of their own of them).
+- **Pictures** go through `Picture` (`common.jsx`): asked for at the size they're drawn, with their place held, and not loaded until they're about to be seen.
+- **Repositories and Radar share what they know** about each repository (`repoSummaries.js`): the last answer shows at once and is asked for again.
+
 ## On other systems
 
 On Windows and Linux the system draws the window frame, so the title bar starts with Back and Forward and shortcuts read Ctrl+ instead of ⌘. Nothing in the shell assumes a Mac.

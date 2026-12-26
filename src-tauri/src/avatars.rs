@@ -6,18 +6,20 @@
 //!   2. Your own emails (git config user.email) map to your github.com account.
 //!   3. Anyone else on a GitHub remote: one of their pushed commits is looked up
 //!      (GET /repos/{owner}/{repo}/commits/{sha}), which names the author's account.
+//!      Signed in, up to fifty are looked up with one request (GraphQL) instead.
 //!   4. On a GitLab remote whose host you have an account on: GitLab's picture
 //!      for the email (GET /api/v4/avatar). The email only goes to that host,
 //!      which has the commits already.
 //!   5. Otherwise Gravatar, when allowed (it gets a hash of the email, never the email).
 //! Pictures are cached on disk; lookups that find nothing are retried after two days.
 
+use crate::accounts::github::Author;
 use crate::git::{self, read};
 use serde_json::{json, Map, Value};
 use sha1::{Digest, Sha1};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SIZE: u32 = 80;
@@ -30,12 +32,12 @@ fn now_ms() -> u64 {
 }
 
 pub fn noreply_avatar(email: &str) -> Option<String> {
-    let re1 = regex::Regex::new(r"(?i)^(\d+)\+[^@]+@users\.noreply\.github\.com$").unwrap();
-    if let Some(c) = re1.captures(email) {
+    static WITH_ID: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?i)^(\d+)\+[^@]+@users\.noreply\.github\.com$").unwrap());
+    static WITH_NAME: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?i)^([^@+]+)@users\.noreply\.github\.com$").unwrap());
+    if let Some(c) = WITH_ID.captures(email) {
         return Some(format!("https://avatars.githubusercontent.com/u/{}?v=4", &c[1]));
     }
-    let re2 = regex::Regex::new(r"(?i)^([^@+]+)@users\.noreply\.github\.com$").unwrap();
-    re2.captures(email).map(|c| format!("https://github.com/{}.png", &c[1]))
+    WITH_NAME.captures(email).map(|c| format!("https://github.com/{}.png", &c[1]))
 }
 
 pub fn with_size(url: &str) -> String {
@@ -49,8 +51,8 @@ pub fn with_size(url: &str) -> String {
 
 /// The host of a remote URL (`https://host/…`, `ssh://git@host:22/…`, `git@host:owner/repo`), lowercase, with a port only for HTTPS.
 pub fn remote_host(url: &str) -> Option<String> {
-    let re = regex::Regex::new(r"^(?:(https?|ssh|git)://)?(?:[^@/]+@)?([^/:]+)(?::(\d+))?[:/]").unwrap();
-    let c = re.captures(url.trim())?;
+    static HOST: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^(?:(https?|ssh|git)://)?(?:[^@/]+@)?([^/:]+)(?::(\d+))?[:/]").unwrap());
+    let c = HOST.captures(url.trim())?;
     let host = c[2].to_lowercase();
     Some(match (c.get(1).map(|m| m.as_str()), c.get(3)) {
         (Some("https"), Some(port)) => format!("{host}:{}", port.as_str()),
@@ -170,13 +172,14 @@ impl Avatars {
             let root = root.to_string();
             std::thread::spawn(move || {
                 let ctx = me.repo_ctx(&root);
+                let batch = me.ask_github(&todo, &ctx);
                 let queue = Mutex::new(todo.clone());
                 std::thread::scope(|s| {
                     for _ in 0..4 {
                         s.spawn(|| loop {
                             let next = queue.lock().unwrap().pop();
                             let Some(email) = next else { break };
-                            me.resolve(&email, &ctx);
+                            me.resolve(&email, &ctx, &batch);
                         });
                     }
                 });
@@ -263,7 +266,39 @@ impl Avatars {
         v
     }
 
-    fn resolve(&self, email: &str, ctx: &RepoCtx) {
+    /// Asks github.com about all these authors at once: whose account each one's commit belongs to
+    /// (`None`: nobody's). Whoever isn't in the answer is looked up one by one, as is everyone
+    /// when nobody is signed in or the request fails.
+    fn ask_github(&self, emails: &[String], ctx: &RepoCtx) -> HashMap<String, Option<Author>> {
+        let mut found = HashMap::new();
+        let mut left: Vec<(&str, &str)> = emails
+            .iter()
+            .filter(|e| noreply_avatar(e).is_none() && !ctx.my_emails.contains(*e))
+            .filter_map(|e| Some((e.as_str(), ctx.hash_of.get(e)?.as_str())))
+            .collect();
+        if left.len() < 2 || ctx.slugs.is_empty() || now_ms() < *self.blocked_until.lock().unwrap() {
+            return found;
+        }
+        let Some(token) = (self.token)() else { return found };
+        for slug in &ctx.slugs {
+            for some in left.chunks(50) {
+                let hashes: Vec<&str> = some.iter().map(|(_, h)| *h).collect();
+                let Ok(answers) = crate::accounts::github::authors_of(&token, slug, &hashes, SIZE) else { return found };
+                for ((email, _), a) in some.iter().zip(answers) {
+                    if let Some(author) = a {
+                        found.insert(email.to_string(), author);
+                    }
+                }
+            }
+            left.retain(|(e, _)| !found.contains_key(*e));
+            if left.is_empty() {
+                break;
+            }
+        }
+        found
+    }
+
+    fn resolve(&self, email: &str, ctx: &RepoCtx, batch: &HashMap<String, Option<Author>>) {
         let mut url = noreply_avatar(email);
         let mut login = Value::Null;
         if url.is_none() && ctx.my_emails.contains(email) {
@@ -272,7 +307,13 @@ impl Avatars {
                 login = me["login"].clone();
             }
         }
-        if url.is_none() {
+        if let (None, Some(answer)) = (&url, batch.get(email)) {
+            // already asked: an author without an account has no picture there
+            if let Some(a) = answer {
+                url = Some(a.url.clone());
+                login = json!(a.login);
+            }
+        } else if url.is_none() {
             if let Some(hash) = ctx.hash_of.get(email) {
                 if now_ms() < *self.blocked_until.lock().unwrap() {
                     return;

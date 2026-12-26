@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { git, app, on, popupMenu } from '../api.js';
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { app, popupMenu } from '../api.js';
+import { refreshSummary, useSummaries } from '../repoSummaries.js';
 import { ui } from '../ui.js';
 import { basename, laneColor, LANE_COLORS } from '../lib/format.js';
 import { runOnRepos, subscribeOps, getOps } from '../repoOps.js';
@@ -182,11 +183,15 @@ function GroupCell({ path, memberOf, groups, onOpenGroup, onAddToGroup, onNewGro
   );
 }
 
-function RepoRow({ path, s, op, fav, checked, selecting, home, coll, groups, reorderable, insert, cols, hint, onOpenGroup, onToggleFav, onCheck, onOpen, onRemove, onAddToGroup, onNewGroup, onRemoveFromGroup }) {
+const NONE = [];
+
+// Drawn again only when its own repository changed, not with every other row. `on` is
+// the same object throughout, so nothing it holds counts as a change.
+const RepoRow = memo(function RepoRow({ path, s, op, fav, checked, selecting, home, group: g, groups, memberOf, reorderable, insert, withGroup, withOwner, cls, hint, on }) {
+  const { openGroup: onOpenGroup, toggleFav: onToggleFav, check: onCheck, open: onOpen, remove: onRemove, addToGroup: onAddToGroup, newGroup: onNewGroup, removeFromGroup: onRemoveFromGroup } = on;
   const menu = async (e) => {
     e.preventDefault();
     e.stopPropagation();
-    const g = coll.group;
     const id = await popupMenu([
       { id: 'open', label: 'Open', icon: 'external' },
       { id: 'fav', label: fav ? 'Remove from favorites' : 'Add to favorites', icon: 'star' },
@@ -232,7 +237,7 @@ function RepoRow({ path, s, op, fav, checked, selecting, home, coll, groups, reo
       aria-label={[basename(path), hint && `in ${hint}`, fav && 'favorite', s && s.branch, ...stateWords(s)].filter(Boolean).join(', ')}
       data-key={path}
       data-name={basename(path)}
-      className={`hm-row${checked ? ' checked' : ''}${missing ? ' missing' : ''}${selecting ? ' selecting' : ''}${cols.cls}`}
+      className={`hm-row${checked ? ' checked' : ''}${missing ? ' missing' : ''}${selecting ? ' selecting' : ''}${cls}`}
       onClick={(e) => {
         if (isMod(e) || e.shiftKey || selecting) return onCheck(path);
         if (!s?.missing) onOpen(path);
@@ -262,17 +267,17 @@ function RepoRow({ path, s, op, fav, checked, selecting, home, coll, groups, reo
         </div>
         <span className="hm-path">{tildify(path, home)}</span>
       </div>
-      {cols.group && (
+      {withGroup && (
         <GroupCell
           path={path}
-          memberOf={groups.filter((g) => g.paths.includes(path))}
+          memberOf={memberOf}
           groups={groups}
           onOpenGroup={onOpenGroup}
           onAddToGroup={onAddToGroup}
           onNewGroup={onNewGroup}
         />
       )}
-      {cols.owner && <div className="hm-owner">{(s && s.owner) || ''}</div>}
+      {withOwner && <div className="hm-owner">{(s && s.owner) || ''}</div>}
       <div className="hm-status">
         <OpChip op={op} />
         <RepoStatus s={s} />
@@ -289,7 +294,7 @@ function RepoRow({ path, s, op, fav, checked, selecting, home, coll, groups, reo
       </div>
     </div>
   );
-}
+});
 
 // ------------------------------------------------------------------ screen
 
@@ -352,17 +357,16 @@ function FirstRun({ onScan, onOpenDialog, onClone, onInit, onSignIn }) {
 export default function Home({ settings, update, home, onOpenPath, onOpenDialog, onClone, onInit, onScan, onSignIn, sideTop, tabs, sideWidth, onSideWidth }) {
   const [q, setQ] = useState('');
   const [selected, setSelected] = useState(() => new Set());
-  const [sum, setSum] = useState({});
   const [ops, setOps] = useState(getOps);
   const [rowInsert, setRowInsert] = useState(null); // { path, pos } while dragging along the list
   const [groupInsert, setGroupInsert] = useState(null); // { id, pos } while dragging a group
   const searchRef = useRef(null);
   const frameRef = useRef(null);
 
-  const favorites = settings.favorites || [];
-  const groups = settings.groups || [];
+  const favorites = settings.favorites || NONE;
+  const groups = settings.groups || NONE;
   const recent = (settings.recent || []).map((r) => r.path);
-  const openTabs = settings.tabs || [];
+  const openTabs = settings.tabs || NONE;
   const sort = settings.homeSort || 'manual';
 
   useEffect(() => subscribeOps(setOps), []);
@@ -373,22 +377,16 @@ export default function Home({ settings, update, home, onOpenPath, onOpenDialog,
   );
 
   const key = allPaths.join('\n');
-  const load = useCallback(async () => {
-    for (let i = 0; i < allPaths.length; i += 24) {
-      const list = await git.summaries(allPaths.slice(i, i + 24)).catch(() => []);
-      setSum((prev) => ({ ...prev, ...Object.fromEntries(list.map((s) => [s.path, s])) }));
-    }
-  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    load();
-  }, [load]);
-  useEffect(() => on('window:focus', load), [load]);
-  const refreshOne = useCallback((p) => {
-    git
-      .summaries([p])
-      .then(([s]) => s && setSum((prev) => ({ ...prev, [p]: s })))
-      .catch(() => {});
-  }, []);
+  const { sum } = useSummaries(allPaths);
+  // Looked up for every row and every comparison of a sort, so each is a map.
+  const favSet = useMemo(() => new Set(favorites), [favorites]);
+  const recentAt = useMemo(() => new Map(recent.map((p, i) => [p, i])), [settings.recent]); // eslint-disable-line react-hooks/exhaustive-deps
+  const groupsOf = useMemo(() => {
+    const m = new Map(); // path -> the groups it's in, in the groups' order
+    for (const g of groups) for (const p of new Set(g.paths)) m.has(p) ? m.get(p).push(g) : m.set(p, [g]);
+    return m;
+  }, [groups]);
+  const groupAt = useMemo(() => new Map(groups.map((g, i) => [g, i])), [groups]);
 
   // ---------------------------------------------------------------- groups & favorites
 
@@ -496,10 +494,7 @@ export default function Home({ settings, update, home, onOpenPath, onOpenDialog,
 
   // ---------------------------------------------------------------- sorting & filtering
 
-  const recentIdx = (p) => {
-    const i = recent.indexOf(p);
-    return i === -1 ? 1e6 : i;
-  };
+  const recentIdx = (p) => recentAt.get(p) ?? 1e6;
   const attention = (p) => {
     const s = sum[p];
     if (!s || !s.counts) return 0;
@@ -512,10 +507,7 @@ export default function Home({ settings, update, home, onOpenPath, onOpenDialog,
   else if (effectiveSort === 'recent') paths = [...paths].sort((a, b) => recentIdx(a) - recentIdx(b) || byName(a, b));
   else if (effectiveSort === 'status') paths = [...paths].sort((a, b) => attention(b) - attention(a) || byName(a, b));
   else if (effectiveSort === 'group') {
-    const rank = (p) => {
-      const i = groups.findIndex((g) => g.paths.includes(p));
-      return i === -1 ? 1e6 : i;
-    };
+    const rank = (p) => (groupsOf.has(p) ? groupAt.get(groupsOf.get(p)[0]) : 1e6);
     paths = [...paths].sort((a, b) => rank(a) - rank(b) || byName(a, b));
   }
   const query = q.trim().toLowerCase();
@@ -655,7 +647,7 @@ export default function Home({ settings, update, home, onOpenPath, onOpenDialog,
   const runColl = (kind, list = coll.paths) => {
     const ok = list.filter((p) => sum[p] && !sum[p].missing && !sum[p].error);
     if (!ok.length) return ui.toast('No repositories to update here.');
-    runOnRepos(ok, kind, { pullMode: settings.pullMode || 'ff', label: list === coll.paths ? `“${coll.title}” (${ok.length})` : `${ok.length} repositories`, onEach: refreshOne });
+    runOnRepos(ok, kind, { pullMode: settings.pullMode || 'ff', label: list === coll.paths ? `“${coll.title}” (${ok.length})` : `${ok.length} repositories`, onEach: refreshSummary });
   };
 
   const addMenu = (e) =>
@@ -673,6 +665,10 @@ export default function Home({ settings, update, home, onOpenPath, onOpenDialog,
       if (id === 'clone') onClone();
       if (id === 'init') onInit();
     });
+
+  const rowActions = useRef(null);
+  rowActions.current = { openGroup: (gid) => select(`g:${gid}`), toggleFav, check, open: onOpenPath, remove: removeFromBurl, addToGroup, newGroup, removeFromGroup };
+  const onRow = useMemo(() => Object.fromEntries(Object.keys(rowActions.current).map((k) => [k, (...a) => rowActions.current[k](...a)])), []);
 
   const st = countRepos(coll.paths, sum);
   const selectedPaths = [...selected];
@@ -891,24 +887,20 @@ export default function Home({ settings, update, home, onOpenPath, onOpenDialog,
               path={p}
               s={sum[p]}
               op={ops[p]}
-              fav={favorites.includes(p)}
+              fav={favSet.has(p)}
               checked={selected.has(p)}
               selecting={selecting}
               home={home}
-              coll={coll}
+              group={coll.group || null}
               groups={groups}
+              memberOf={groupsOf.get(p) || NONE}
               reorderable={reorderable}
               insert={rowInsert && rowInsert.path === p ? rowInsert.pos : null}
-              onToggleFav={toggleFav}
-              onCheck={check}
-              onOpen={onOpenPath}
-              onRemove={removeFromBurl}
-              onAddToGroup={addToGroup}
-              onNewGroup={newGroup}
-              onRemoveFromGroup={removeFromGroup}
-              cols={cols}
+              withGroup={cols.group}
+              withOwner={cols.owner}
+              cls={cols.cls}
               hint={hints.get(p)}
-              onOpenGroup={(gid) => select(`g:${gid}`)}
+              on={onRow}
             />
           ))}
           {reorderable && paths.length > 1 && <div className="hm-hint">Drag a repository to reorder{coll.id === 'fav' ? `. Order sets the ${keys('⌃⌘1–9')} shortcuts` : ''}.</div>}

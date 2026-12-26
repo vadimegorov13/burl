@@ -321,7 +321,7 @@ test('irebase-source: rebase, then the interactive rebase dialog on the branchâ€
     pick: 'irebase-source',
     rel: R('refs/heads/topic', 'refs/heads/main', 2, 3),
     after,
-    git: { commitDetails: (root, h) => ({ hash: h, subject: `subject of ${h.slice(0, 2)}`, description: '' }) },
+    git: { commitMessages: (root, hashes) => hashes.map((h) => ({ hash: h, subject: `subject of ${h.slice(0, 2)}`, message: `subject of ${h.slice(0, 2)}` })) },
     answer: () => null, // close the dialog
   });
   assert.deepEqual(d.ops.slice(0, 1), [['rebase', 'refs/heads/main', 'topic']]);

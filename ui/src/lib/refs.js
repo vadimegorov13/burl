@@ -9,8 +9,10 @@ export function buildRefMap(snap) {
   };
   const { local, remote, tags } = snap.refs;
   const merged = new Set();
+  const byShort = new Map(); // a branch's name -> the remote branches called that
+  for (const r of remote) byShort.has(r.short) ? byShort.get(r.short).push(r) : byShort.set(r.short, [r]);
   for (const b of local) {
-    const twins = remote.filter((r) => r.short === b.name && r.hash === b.hash);
+    const twins = (byShort.get(b.name) || []).filter((r) => r.hash === b.hash);
     twins.forEach((t) => merged.add(t.name));
     add(b.hash, { kind: 'local', name: b.name, isHead: b.isHead, remotes: twins.map((t) => t.name), ref: b });
   }

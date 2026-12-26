@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Icon, MidName } from './common.jsx';
+import { Icon, MidName, Picture } from './common.jsx';
 import { keys } from '../platform.js';
 import { canPick, menuKey } from '../lib/listKeys.js';
 import { rankGroups } from '../lib/rank.js';
@@ -325,7 +325,7 @@ function MenuItems({ items, path, depth, setPath, onPick, id }) {
       >
         <span className="mn-check">
           {it.img ? (
-            <img className="mn-img" src={it.img} alt="" />
+            <Picture className="mn-img" src={it.img} size={16} />
           ) : it.swatch ? (
             <span className="mn-swatch" style={{ background: it.swatch, boxShadow: it.checked ? '0 0 0 2px #fff' : 'none' }} />
           ) : it.checked ? (

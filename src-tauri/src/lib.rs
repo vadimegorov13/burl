@@ -113,10 +113,11 @@ fn git_op(app: &AppHandle, st: &AppState, op: &str, a: Args) -> Res {
         "repoRoot" => ok(read::repo_root(&a.s(0)?)),
         "snapshot" => {
             let filter = read::GraphFilter::from_value(Some(a.v(2)));
-            ok(read::snapshot(&a.root()?, a.n(1, 1500), &filter))
+            ok(read::snapshot(&a.root()?, a.n(1, 1500), &filter, a.os(3).as_deref()))
         }
         "status" => ok(read::status_value(&a.root()?)),
         "commitDetails" => ok(read::commit_details(&a.root()?, &a.s(1)?)),
+        "commitMessages" => ok(read::commit_messages(&a.root()?, &a.list(1))),
         "diff" => ok(read::diff(&a.root()?, a.v(1))),
         "blobPair" => ok(read::blob_pair(&a.root()?, a.v(1))),
         "stage" => ok(write::stage(&a.root()?, &a.list(1))),

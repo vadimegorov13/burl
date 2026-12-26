@@ -105,6 +105,49 @@ pub(super) fn search(host: &str, token: &str, login: &str, base: &str) -> Result
     Ok((v["prs"].as_array().cloned().unwrap_or_default(), v["issues"].as_array().cloned().unwrap_or_default()))
 }
 
+/// The account behind a commit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Author {
+    pub login: String,
+    pub url: String,
+}
+
+/// Whose account each of these commits in `slug` ("owner/name" on github.com) belongs to, with one
+/// request. For each: `None` when the commit isn't there, `Some(None)` when it's nobody's.
+pub fn authors_of(token: &str, slug: &str, hashes: &[&str], size: u32) -> Result<Vec<Option<Option<Author>>>, ApiError> {
+    let (owner, name) = slug.split_once('/').unwrap_or((slug, ""));
+    let body = json!({ "query": authors_query(hashes, size), "variables": { "owner": owner, "name": name } });
+    let r = http::post_json(&graphql_url("github.com"), Auth::Bearer(token), &HEADERS, &body)?;
+    if r.body["data"].is_null() {
+        return Err(ApiError::Status(200, String::new()));
+    }
+    Ok(read_authors(&r.body["data"], hashes.len()))
+}
+
+/// The hashes come from git and are checked, so they can stand in the query itself.
+fn authors_query(hashes: &[&str], size: u32) -> String {
+    let asks: String = hashes
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| crate::git::cache::is_hash(h))
+        .map(|(i, h)| format!(" c{i}: object(oid: \"{h}\") {{ ...who }}"))
+        .collect();
+    format!("query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{{asks} }} }} fragment who on Commit {{ author {{ user {{ login avatarUrl(size: {size}) }} }} }}")
+}
+
+fn read_authors(data: &Value, count: usize) -> Vec<Option<Option<Author>>> {
+    (0..count)
+        .map(|i| {
+            let c = &data["repository"][format!("c{i}")];
+            if c.is_null() {
+                return None;
+            }
+            let u = &c["author"]["user"];
+            Some(u["avatarUrl"].as_str().map(|url| Author { login: u["login"].as_str().unwrap_or("").to_string(), url: url.to_string() }))
+        })
+        .collect()
+}
+
 const PR_FIELDS: &str = "id number title url isDraft createdAt updatedAt reviewDecision mergeable
   headRefName baseRefName additions deletions
   comments { totalCount }
@@ -247,6 +290,25 @@ mod tests {
         assert_eq!(prs[1]["branch"], "feature");
         let issues = v["issues"].as_array().unwrap();
         assert_eq!(issues[0]["labels"], json!([{ "name": "bug", "color": "#d73a4a" }]));
+    }
+
+    #[test]
+    fn many_authors_with_one_request() {
+        let (a, b) = ("a1".repeat(20), "b2".repeat(20));
+        let q = authors_query(&[&a, &b, "main\") { x }"], 80);
+        assert!(q.contains(&format!("c0: object(oid: \"{a}\")")) && q.contains(&format!("c1: object(oid: \"{b}\")")));
+        assert!(!q.contains("c2") && !q.contains("main"), "only whole hashes go in the query");
+        assert_eq!(q.matches('{').count(), q.matches('}').count());
+        let data = json!({ "repository": {
+            "c0": { "author": { "user": { "login": "octocat", "avatarUrl": "https://avatars.githubusercontent.com/u/1?s=80&v=4" } } },
+            "c1": { "author": { "user": null } },
+            "c2": null
+        } });
+        let got = read_authors(&data, 3);
+        assert_eq!(got[0], Some(Some(Author { login: "octocat".into(), url: "https://avatars.githubusercontent.com/u/1?s=80&v=4".into() })));
+        assert_eq!(got[1], Some(None), "the commit is there, but nobody has claimed its email");
+        assert_eq!(got[2], None, "not in this repository: ask the next one");
+        assert_eq!(read_authors(&json!({ "repository": null }), 2), vec![None, None]);
     }
 
     #[test]

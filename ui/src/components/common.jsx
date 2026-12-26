@@ -2,6 +2,7 @@ import { MARK } from '../lib/mark.js';
 import React, { useCallback, useRef, useState } from 'react';
 import { initials, colorFor, splitPath, STATUS_INFO } from '../lib/format.js';
 import { avatarUrl, useAvatarVersion } from '../avatars.js';
+import { sizedPicture } from '../lib/pictures.js';
 import { isLightColor } from '../theme.js';
 
 const PATHS = {
@@ -158,6 +159,28 @@ export function Logo({ size = 56, tile = true }) {
   );
 }
 
+/**
+ * A picture from the web or the computer, `size` points square. It's asked for at that size
+ * where the host can, holds its place while it loads, and isn't loaded until it's about to be
+ * seen (`now` for one that's always in view).
+ */
+export function Picture({ src, size, now = false, className, onError, style }) {
+  return (
+    <img
+      className={className}
+      src={sizedPicture(src, size, window.devicePixelRatio || 2)}
+      alt=""
+      width={size}
+      height={size}
+      loading={now ? undefined : 'lazy'}
+      decoding="async"
+      draggable={false}
+      style={style}
+      onError={onError}
+    />
+  );
+}
+
 export function Avatar({ name, email, size = 28 }) {
   useAvatarVersion();
   const color = colorFor(email || name);
@@ -170,6 +193,8 @@ export function Avatar({ name, email, size = 28 }) {
         alt=""
         width={size}
         height={size}
+        decoding="async"
+        draggable={false}
         style={{ width: size, height: size, boxShadow: `0 0 0 2px ${color}` }}
         title={email ? `${name} <${email}>` : name}
       />

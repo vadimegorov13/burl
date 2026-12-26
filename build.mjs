@@ -8,10 +8,13 @@ fs.rmSync(out, { recursive: true, force: true });
 fs.mkdirSync(out, { recursive: true });
 
 await esbuild.build({
-  entryPoints: ['ui/src/main.jsx'],
+  entryPoints: { bundle: 'ui/src/main.jsx' },
   bundle: true,
-  outfile: `${out}/bundle.js`,
-  format: 'iife',
+  outdir: out,
+  // what's imported with import() goes in files of its own, read when it's first needed
+  format: 'esm',
+  splitting: true,
+  chunkNames: 'parts/[name]-[hash]',
   platform: 'browser',
   target: ['safari15'],
   jsx: 'automatic',

@@ -3,6 +3,7 @@
 //! shell syntax. Burl never links a Git library: what you see is what `git`
 //! itself says, with your config, hooks, signing and credential helpers.
 
+pub mod cache;
 pub mod log;
 pub mod read;
 pub mod write;
@@ -157,6 +158,15 @@ fn first_line(stderr: &str, stdout: &str, sub: &str) -> String {
     line.trim_start_matches("fatal: ").trim_start_matches("error: ").to_string()
 }
 
+/// The git command in an argument list, past any `-c name=value` before it.
+fn subcommand<'a>(args: &[&'a str]) -> &'a str {
+    let mut rest = args;
+    while let ["-c", _, more @ ..] = rest {
+        rest = more;
+    }
+    rest.first().copied().unwrap_or("")
+}
+
 /// Run git and return its raw output when the exit code is accepted.
 pub fn run_raw<S: AsRef<str>>(cwd: &Path, args: &[S], o: Opts) -> R<RawOut> {
     let args: Vec<&str> = args.iter().map(|a| a.as_ref()).collect();
@@ -228,7 +238,7 @@ pub fn run_raw<S: AsRef<str>>(cwd: &Path, args: &[S], o: Opts) -> R<RawOut> {
     } else {
         let out_text = String::from_utf8_lossy(&stdout).to_string();
         Err(GitError {
-            message: first_line(&stderr, &out_text, args.first().copied().unwrap_or("")),
+            message: first_line(&stderr, &out_text, subcommand(&args)),
             stderr,
             stdout: out_text,
             code: Value::from(code),

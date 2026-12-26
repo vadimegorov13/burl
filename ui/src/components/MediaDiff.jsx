@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useState } from 'react';
 import { git } from '../api.js';
 import { Icon, Spinner } from './common.jsx';
 import { Select } from './Dropdown.jsx';
@@ -24,20 +24,24 @@ export function formatBytes(n) {
   return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${u[i]}`;
 }
 
-function useSize(src) {
-  const [size, setSize] = useState(null);
-  useEffect(() => {
-    if (!src) return setSize(null);
-    const img = new Image();
-    img.onload = () => setSize({ w: img.naturalWidth, h: img.naturalHeight });
-    img.src = src;
-    return undefined;
-  }, [src]);
-  return size;
+/** An address for a picture git gave us. The browser keeps the bytes once, not as text a third longer in every <img>. */
+function usePicture(blob, mime) {
+  const [src, setSrc] = useState(null);
+  const data = mime && blob && !blob.lfs ? blob.data : null;
+  useLayoutEffect(() => {
+    if (!data) return setSrc(null);
+    const text = atob(data);
+    const bytes = new Uint8Array(text.length);
+    for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+    const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+    setSrc(url);
+    return () => URL.revokeObjectURL(url);
+  }, [data, mime]);
+  return data ? src : null;
 }
 
 function Side({ label, blob, src, tone }) {
-  const dims = useSize(src);
+  const [dims, setDims] = useState(null);
   return (
     <div className={`md-side ${tone}`}>
       <div className="md-label">
@@ -48,7 +52,7 @@ function Side({ label, blob, src, tone }) {
           {dims ? ` · ${dims.w}×${dims.h}` : ''}
         </span>
       </div>
-      <div className="md-frame checker">{src ? <img src={src} alt={label} draggable={false} /> : <span className="dim">{blob && blob.lfs ? 'In Git LFS' : 'No file'}</span>}</div>
+      <div className="md-frame checker">{src ? <img src={src} alt={label} decoding="async" draggable={false} onLoad={(e) => setDims({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })} /> : <span className="dim">{blob && blob.lfs ? 'In Git LFS' : 'No file'}</span>}</div>
     </div>
   );
 }
@@ -93,6 +97,10 @@ export default function MediaDiff({ root, spec }) {
     };
   }, [root, spec.kind, spec.path, spec.hash, spec.base, spec.status]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const mime = IMAGE_MIME[extOf(spec.path)];
+  const a = usePicture(pair && pair.old, mime);
+  const b = usePicture(pair && pair.new, mime);
+
   if (error) {
     return (
       <div className="center-message small">
@@ -112,11 +120,6 @@ export default function MediaDiff({ root, spec }) {
   if ((old && old.lfs) || (next && next.lfs)) {
     if (!(isImage(spec.path) && next && !next.lfs && next.data)) return <LfsCard old={old} next={next} />;
   }
-  const mime = IMAGE_MIME[extOf(spec.path)];
-  const url = (b) => (mime && b && b.data && !b.lfs ? `data:${mime};base64,${b.data}` : null);
-  const a = url(old);
-  const b = url(next);
-
   if (!mime || (!a && !b)) {
     return (
       <div className="md-card">

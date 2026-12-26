@@ -321,13 +321,24 @@ function ErrorModal({ m }) {
 
 const SHOWN = 60;
 
+// The list from last time shows at once; it's asked for again when it's over a minute old.
+let lastRepos = null; // { got, at }
+export const forgetAccountRepos = () => (lastRepos = null);
+
 /** The account's repositories, searched above the address. Picking one fills the address in. */
 function YourRepos({ onPick, picked }) {
-  const [got, setGot] = useState(null); // { repos, errors }
+  const [got, setGot] = useState(() => lastRepos && lastRepos.got); // { repos, errors }
   const [q, setQ] = useState('');
   useEffect(() => {
+    if (lastRepos && Date.now() - lastRepos.at < 60e3) return undefined;
     let on = true;
-    app.accountRepos().then((r) => on && setGot(r), (e) => on && setGot({ repos: [], errors: [{ site: '', message: e.message }] }));
+    app.accountRepos().then(
+      (r) => {
+        if (!r.errors.length) lastRepos = { got: r, at: Date.now() };
+        if (on) setGot(r);
+      },
+      (e) => on && setGot({ repos: [], errors: [{ site: '', message: e.message }] }),
+    );
     return () => {
       on = false;
     };
