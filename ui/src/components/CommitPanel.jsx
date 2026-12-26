@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { git, app } from '../api.js';
 import { ui } from '../ui.js';
-import { formatDate, relativeTime, shortHash } from '../lib/format.js';
+import { formatDate, relativeTime, shortHash, timeAgo } from '../lib/format.js';
 import { Avatar, Icon, Spinner } from './common.jsx';
 import { FileRow } from './WipPanel.jsx';
+import KeyList from './KeyList.jsx';
 
 const cache = new Map();
 
@@ -40,7 +41,7 @@ function Signature({ sig }) {
   );
 }
 
-export default function CommitPanel({ root, hash, snap, actions, diffSpec, openDiff, onSelectCommit }) {
+export default function CommitPanel({ root, hash, snap, actions, diffSpec, openDiff, setSiblings, onSelectCommit }) {
   const key = `${root}\0${hash}`;
   const [details, setDetails] = useState(() => cache.get(key) || null);
   const [error, setError] = useState(null);
@@ -64,6 +65,11 @@ export default function CommitPanel({ root, hash, snap, actions, diffSpec, openD
       alive = false;
     };
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const specOf = (f) => ({ kind: 'commit', hash: f.hash || details.hash, base: f.base || details.base, path: f.path, origPath: f.origPath, status: f.status });
+  useEffect(() => {
+    if (details) setSiblings(details.files.map(specOf));
+  }, [details]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (error) {
     return (
@@ -108,7 +114,7 @@ export default function CommitPanel({ root, hash, snap, actions, diffSpec, openD
               <button className="btn btn-xs primary" onClick={() => actions.pop(stash.ref)}>
                 Pop
               </button>
-              <button className="icon-btn" onClick={() => actions.stashMenu(stash)}>
+              <button className="icon-btn" title="More stash actions" onClick={() => actions.stashMenu(stash)}>
                 <Icon name="more" size={15} />
               </button>
             </>
@@ -131,7 +137,7 @@ export default function CommitPanel({ root, hash, snap, actions, diffSpec, openD
               {d.author} <span className="cp-email">{d.email}</span>
             </div>
             <div className="cp-meta" title={formatDate(d.time)}>
-              authored {relativeTime(d.time)} · {formatDate(d.time)}
+              authored {timeAgo(d.time)}{formatDate(d.time)}
             </div>
             {(d.committer !== d.author || Math.abs(d.committerTime - d.time) > 60) && (
               <div className="cp-meta">
@@ -147,17 +153,17 @@ export default function CommitPanel({ root, hash, snap, actions, diffSpec, openD
           </span>
           {d.parents.length > 1 && <span className="dim">compared with first parent</span>}
         </div>
-        <div className="fs-list">
+        <KeyList className="fs-list" label="Changed files">
           {d.files.map((f) => (
             <FileRow
               key={`${f.origPath || ''}>${f.path}`}
               file={f}
               active={diffSpec && diffSpec.kind === 'commit' && diffSpec.hash === d.hash && diffSpec.path === f.path}
-              onClick={() => openDiff({ kind: 'commit', hash: f.hash || d.hash, base: f.base || d.base, path: f.path, origPath: f.origPath, status: f.status })}
+              onClick={() => openDiff(specOf(f))}
               onContextMenu={() => actions.fileMenu(f, 'commit', d.hash)}
             />
           ))}
-        </div>
+        </KeyList>
       </div>
     </div>
   );

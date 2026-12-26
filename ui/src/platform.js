@@ -77,6 +77,9 @@ function remap(s) {
     .join(' · ');
 }
 
+/** Next and previous file: Ctrl+Alt+arrows belong to the desktop on Linux, so it's Alt+Shift there (menu.rs). */
+export const fileKeys = (arrow) => (isMac ? '⌥⌘' : '⌥⇧') + arrow;
+
 /** A hint for keys that can't be changed: this system's way, never remapped. */
 export const plainKeys = (s) => toSystem(s, os);
 

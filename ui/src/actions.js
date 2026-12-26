@@ -1,6 +1,8 @@
-import { git, app, on, popupMenu } from './api.js';
+import { branchProblem, cleanName, emailProblem, remoteProblem, tagProblem } from './lib/names.js';
+import { git, app, on, pointer, popupMenu } from './api.js';
 import { ui } from './ui.js';
-import { shortHash } from './lib/format.js';
+import { basename, shortHash } from './lib/format.js';
+import { current } from './current.js';
 import { hostFor } from './lib/hosting.js';
 import { sourceFromKey, targetFromKey, canDrop, relationTarget, relationRefs, dropMenu, menuInfo, leafOf } from './lib/refDrop.js';
 import { RebaseDialog, ReflogDialog, SearchDialog } from './components/Dialogs.jsx';
@@ -24,14 +26,21 @@ function setJournal(root, list) {
   journalListeners.forEach((f) => f(root));
 }
 function remember(root, entry) {
-  setJournal(root, [...journalFor(root), { ...entry, at: Date.now() }].slice(-30));
+  const e = { ...entry, at: Date.now() };
+  setJournal(root, [...journalFor(root), e].slice(-30));
+  return e;
 }
 
-const BRANCH_FIELD = (value = '') => ({ name: 'name', label: 'Branch name', value, placeholder: 'feature/my-change', autofocus: true });
+const many = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+const inWords = (list) => (list.length < 2 ? list.join('') : `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`);
 
-function cleanBranchName(s) {
-  return (s || '').trim().replace(/\s+/g, '-');
-}
+const required = (f) => ({ ...f, required: true });
+/** snap: what branches there are; self: the one being renamed. */
+const BRANCH_FIELD = (snap, value = '', self = null) =>
+  required({ name: 'name', label: 'Branch name', value, placeholder: 'feature/my-change', autofocus: true, validate: (v) => branchProblem(v, (snap?.refs.local || []).map((b) => b.name), self) });
+
+// What git is doing on the network, in words that follow "to": "needs a token to push lumen".
+const doingWord = (label) => (/push|delete remote/i.test(label) ? 'push' : /pull/i.test(label) ? 'pull' : /fetch/i.test(label) ? 'fetch' : null);
 
 export function createActions(getCtx) {
   const ctx = () => getCtx();
@@ -39,13 +48,15 @@ export function createActions(getCtx) {
 
   // Runs one git operation with busy state, progress/toasts, error dialogs and
   // a refresh afterwards. onError may return a function to run as a follow-up.
-  async function run(label, fn, { network = false, success = null, onError = null, undo = null } = {}) {
+  // offerUndo puts an Undo button on the message, for what is easily clicked by mistake.
+  async function run(label, fn, { network = false, success = null, onError = null, undo = null, offerUndo = false } = {}) {
     const c = ctx();
     if (c.busyRef.current) {
       ui.toast(`Please wait: ${c.busyRef.current} is still running.`);
       return null;
     }
     c.setBusy(label);
+    if (network) current.asking = { repo: basename(c.root), doing: doingWord(label) };
     const prog = network ? ui.progress(`${label}…`) : null;
     const off = network ? on('git:progress', (line) => prog.update(line)) : null;
     let followUp = null;
@@ -63,7 +74,7 @@ export function createActions(getCtx) {
         c.selectWip();
       } else {
         if (prog) prog.done(success);
-        else if (success) ui.toast(success, { kind: 'success' });
+        else if (success && !offerUndo) ui.toast(success, { kind: 'success' });
         succeeded = true;
       }
       if (result == null) result = true;
@@ -71,28 +82,44 @@ export function createActions(getCtx) {
       prog?.close();
       const handled = onError ? await onError(e) : null;
       if (typeof handled === 'function') followUp = handled;
-      else if (handled !== true) ui.error(`${label} failed`, e);
+      else if (handled !== true) ui.error(`${label} failed`, e, { remote: remoteUrl(), retry: network ? () => run(label, fn, { network, success, onError, undo, offerUndo }) : null });
       result = null;
     } finally {
       off?.();
+      if (network) current.asking = null;
       c.setBusy(null);
       await c.refresh();
     }
     // Decided after the refresh, so an undo can look at where HEAD ended up (pull, merge, patch).
     const undoEntry = succeeded && undo ? (typeof undo === 'function' ? undo(result) : undo) : null;
-    if (undoEntry && undoEntry.fn) remember(c.root, { label: undoEntry.label || label, fn: undoEntry.fn, head: ctx().snap?.head || null, branch: ctx().snap?.branch || null, anyHead: !!undoEntry.anyHead });
+    let entry = null;
+    if (undoEntry && undoEntry.fn) {
+      const s = ctx().snap;
+      // `rewrites`: undoing takes commits off the branch, which matters once they've been pushed (`unpushed`: they weren't yet).
+      entry = remember(c.root, { ...undoEntry, label: undoEntry.label || label, head: s?.head || null, branch: s?.branch || null, anyHead: !!undoEntry.anyHead, unpushed: !s?.upstream || s.ahead > 0 });
+    }
+    if (succeeded && offerUndo && success) ui.toast(success, { kind: 'success', timeout: entry ? 8000 : undefined, action: entry && { label: 'Undo', fn: () => undoEntryNow(entry) } });
     if (followUp) return followUp();
     return result;
   }
 
   // Moving back to where HEAD was, keeping uncommitted changes (refused if they'd be overwritten).
-  const backTo = (label, hash) => (hash ? { label, fn: () => git.reset(root(), hash, 'keep') } : null);
+  const backTo = (label, hash) => (hash ? { label, rewrites: true, fn: () => git.reset(root(), hash, 'keep') } : null);
   const headNow = () => ctx().snap?.head || null;
 
-  async function undo() {
+  // The branch's newest commit is on the server too, so taking it off the branch isn't the end of it.
+  const onServer = () => (ctx().snap?.upstream && ctx().snap.ahead === 0 ? ctx().snap.upstream : null);
+  const pushedWarning = (what) => `${what} already pushed to ${onServer()}. After undoing it you’d need to force push.`;
+
+  function undo() {
     const list = journalFor(root());
     const e = list[list.length - 1];
-    if (!e) return undoLastCommit();
+    return e ? undoEntryNow(e) : undoLastCommit();
+  }
+
+  async function undoEntryNow(e) {
+    const list = journalFor(root());
+    if (!list.includes(e)) return ui.toast('That’s already undone.');
     const s = ctx().snap;
     if (!e.anyHead && (s.head !== e.head || (e.branch || null) !== (s.branch || null))) {
       const open = await ui.confirm({
@@ -100,11 +127,29 @@ export function createActions(getCtx) {
         message: `“${e.label}” can’t be undone from here because the repository has changed since (HEAD moved). Undo History shows every step and lets you go back to any of them.`,
         confirmLabel: 'Open Undo History',
       });
-      setJournal(root(), list.slice(0, -1));
+      setJournal(root(), list.filter((x) => x !== e));
       if (open) showReflog();
       return null;
     }
-    const r = await run(`Undo ${e.label}`, e.fn, { success: `Undid: ${e.label}` });
+    if (e.rewrites && e.unpushed && onServer()) {
+      const ok = await ui.confirm({ title: `Undo ${e.label}?`, message: pushedWarning('This is'), confirmLabel: 'Undo' });
+      if (!ok) return null;
+    }
+    const r = await run(`Undo ${e.label}`, e.fn, {
+      success: e.done || `Undid: ${e.label}`,
+      onError: async (err) => {
+        const said = `${err.message}\n${err.stderr}`;
+        if (err.code !== 'CHANGED_SINCE' && !(e.patch && /patch failed|does not apply|No such file/i.test(said))) return null;
+        const forget = await ui.confirm({
+          title: `Can’t undo the ${e.label}`,
+          message: `${err.code === 'CHANGED_SINCE' ? err.message : `${e.patch} has changed since.`} Putting the old version back would overwrite that, so nothing was touched.`,
+          confirmLabel: 'Remove from the undo list',
+          cancelLabel: 'Keep it',
+        });
+        if (forget) setJournal(root(), journalFor(root()).filter((x) => x !== e));
+        return true;
+      },
+    });
     if (r) setJournal(root(), journalFor(root()).filter((x) => x !== e));
     return r;
   }
@@ -112,16 +157,20 @@ export function createActions(getCtx) {
   async function undoMenu(anchor) {
     const list = journalFor(root());
     const last = list[list.length - 1];
+    const s = ctx().snap;
+    const canUndoCommit = !!s?.commits.find((c) => c.hash === s.head)?.parents.length;
     const id = await popupMenu(
       [
-        ...(last ? [{ id: 'undo', label: `Undo ${last.label}`, icon: 'undo', hint: '⌥⌘Z' }] : [{ id: 'none', label: 'Nothing to undo yet', enabled: false }]),
+        ...(last ? [{ id: 'undo', label: `Undo ${last.label}`, icon: 'undo', hint: '⌥⌘Z' }] : [{ id: 'commit', label: 'Undo last commit (keep changes)', icon: 'undo', hint: '⌥⌘Z', enabled: canUndoCommit }]),
         ...list
           .slice(0, -1)
           .reverse()
           .slice(0, 8)
           .map((x) => ({ id: `past:${x.at}`, label: x.label, enabled: false })),
+        ...(last ? [{ note: true, label: 'Burl remembers these until you quit it.' }] : []),
         { type: 'separator' },
-        { id: 'commit', label: 'Undo last commit (keep changes)', enabled: !!ctx().snap?.head },
+        // with nothing of Burl's own to undo, or a commit as the last thing done, the first item already does it
+        ...(last && !last.commit ? [{ id: 'commit', label: 'Undo last commit (keep changes)', enabled: canUndoCommit }] : []),
         { id: 'reflog', label: 'Undo history (reflog)…', icon: 'clock', hint: '⇧⌘Y' },
       ],
       anchor,
@@ -202,6 +251,13 @@ export function createActions(getCtx) {
       : '';
   };
 
+  /** The address of the remote this branch goes to, or the main one. */
+  function remoteUrl() {
+    const s = ctx().snap;
+    const urls = s?.remoteUrls || {};
+    return urls[(s?.upstream || '').split('/')[0]] || urls.origin || Object.values(urls)[0] || null;
+  }
+
   /** The web host of the main remote (GitHub, GitLab, Bitbucket, Azure DevOps, Gitea/Codeberg), if any. */
   function hosting() {
     const urls = ctx().snap.remoteUrls || {};
@@ -237,12 +293,6 @@ export function createActions(getCtx) {
     const c = check('revert', hashes);
     if (!c.ok) return ui.toast(c.why);
     const list = newestFirst(hashes);
-    const ok = await ui.confirm({
-      title: `Revert ${list.length} commit${list.length > 1 ? 's' : ''}?`,
-      message: `Adds ${list.length > 1 ? 'new commits that undo them' : 'a new commit that undoes it'} on ${branchName()}. History isn’t rewritten.`,
-      confirmLabel: 'Revert',
-    });
-    if (!ok) return;
     const before = headNow();
     return run('Revert', () => git.revertMany(root(), list), { success: `Reverted ${list.length} commit${list.length > 1 ? 's' : ''}`, undo: backTo(`revert of ${list.length} commits`, before) });
   }
@@ -256,7 +306,7 @@ export function createActions(getCtx) {
       title: `Squash ${list.length} commits into one`,
       message: `Their changes are combined into a single commit on ${branchName()}.${pushedNote(hashes)}`,
       fields: [
-        { name: 'summary', label: 'Summary', value: list[0].subject, autofocus: true },
+        required({ name: 'summary', label: 'Summary', value: list[0].subject, autofocus: true }),
         { name: 'description', label: 'Description', type: 'textarea', value: list.slice(1).map((x) => `- ${x.subject}`).join('\n') },
       ],
       confirmLabel: 'Squash',
@@ -273,9 +323,10 @@ export function createActions(getCtx) {
     const n = hashes.length;
     const ok = await ui.confirm({
       title: `Drop ${n} commit${n > 1 ? 's' : ''} from ${branchName()}?`,
-      message: `${n > 1 ? 'These commits and their changes are' : 'This commit and its changes are'} removed from the branch. Later commits are kept.${pushedNote(hashes)}`,
+      message: `${n > 1 ? 'These commits and their changes are' : 'This commit and its changes are'} removed from the branch. Later commits are kept. You can undo this.${pushedNote(hashes)}`,
       confirmLabel: 'Drop',
       danger: true,
+      undoable: true,
     });
     if (!ok) return;
     const before = headNow();
@@ -290,7 +341,7 @@ export function createActions(getCtx) {
       title: 'Edit commit message',
       message: pushedNote([commit.hash]).trim() || null,
       fields: [
-        { name: 'summary', label: 'Summary', value: d.subject, autofocus: true },
+        required({ name: 'summary', label: 'Summary', value: d.subject, autofocus: true }),
         { name: 'description', label: 'Description', type: 'textarea', value: d.description },
       ],
       confirmLabel: 'Save message',
@@ -367,8 +418,8 @@ export function createActions(getCtx) {
       title: 'Add remote',
       message: 'Paste the clone URL from GitHub, GitLab, Bitbucket or your own server.',
       fields: [
-        { name: 'name', label: 'Name', value: ctx().snap?.remotes?.length ? '' : 'origin', placeholder: 'origin' },
-        { name: 'url', label: 'URL', placeholder: 'https://github.com/you/repo.git or git@github.com:you/repo.git', autofocus: true },
+        required({ name: 'name', label: 'Name', value: ctx().snap?.remotes?.length ? '' : 'origin', placeholder: 'origin', validate: (v) => remoteProblem(v, ctx().snap?.remotes || []) }),
+        required({ name: 'url', label: 'URL', placeholder: 'https://github.com/you/repo.git or git@github.com:you/repo.git', autofocus: true }),
       ],
       confirmLabel: 'Add remote',
     });
@@ -410,10 +461,12 @@ export function createActions(getCtx) {
     });
   };
 
+  const REJECTED = /\[rejected\]|non-fast-forward|fetch first|stale info/i;
+
   const push = (opts = {}) =>
-    run(opts.force ? 'Force push' : 'Push', () => git.push(root(), opts), {
+    run('Push', () => git.push(root(), opts), {
       network: true,
-      success: opts.force ? 'Force-pushed' : 'Pushed',
+      success: 'Pushed',
       onError: async (e) => {
         if (e.code === 'NO_REMOTE') {
           const added = await ui.confirm({
@@ -426,32 +479,92 @@ export function createActions(getCtx) {
             if (await addRemote()) return push(opts);
           };
         }
-        if (/\[rejected\]|non-fast-forward|fetch first|stale info/i.test(e.stderr || '')) {
+        if (REJECTED.test(e.stderr || '')) {
           const choice = await ui.choose({
             title: 'Push was rejected',
-            message: 'The remote has commits you don’t have locally. Pull them first, or force push to overwrite the remote branch.',
+            message: 'The server has commits you don’t have here. Pull them first, then push again. If you rewrote your own commits, force push instead: Burl shows what that would remove before it does anything.',
             choices: [
+              { id: 'force', label: 'Force push…' },
+              { id: 'rebase', label: 'Pull with rebase' },
               { id: 'pull', label: 'Pull', primary: true },
-              { id: 'force', label: 'Force push', danger: true },
             ],
           });
           if (choice === 'pull') return () => pull();
-          if (choice === 'force') return () => push({ ...opts, force: true });
+          if (choice === 'rebase') return () => pull('rebase');
+          if (choice === 'force') return () => forcePush();
           return true;
         }
         return null;
       },
     });
 
+  /** Force push of the current branch to wherever it's pushed. */
+  function forcePush() {
+    const s = ctx().snap;
+    if (!s?.branch) return ui.toast('You’re not on a branch. Create one first, then push it.');
+    if (!s.remotes?.length) return push(); // which offers to add one
+    return forcePushTo(s.refs.local.find((b) => b.name === s.branch) || { name: s.branch, upstream: s.upstream });
+  }
+
+  /**
+   * The only way to a force push: look at the server first, say whose commits would go, then replace
+   * exactly what was shown. `to`: the remote branch ("origin/x"); null for where git would push it.
+   */
+  async function forcePushTo(local, to = null) {
+    const now = await run('Check the server', () => git.checkForcePush(root(), local.name, to), {
+      network: true,
+      onError: (e) => {
+        ui.error('Nothing was pushed: Burl couldn’t check the server first', e);
+        return true;
+      },
+    });
+    if (!now) return null;
+    // nothing there that isn't here: an ordinary push does it
+    if (!now.behind) return pushDrop(local, now.remote, now.branch);
+    const n = now.total;
+    const who = now.authors.map((a) => `${a.count} by ${a.yours ? 'you' : a.name}`);
+    const authors = inWords(who.length > 4 ? [...who.slice(0, 3), `${now.authors.slice(3).reduce((x, a) => x + a.count, 0)} by others`] : who);
+    const ok = await ui.confirm(
+      n
+        ? {
+            title: `Force push and remove ${many(n, 'commit')} from ${now.target}?`,
+            message:
+              `${n === 1 ? 'This commit is' : 'These are'} on the server but not in ${local.name}: ${authors}. ${n === 1 ? 'It’ll' : 'They’ll'} be gone from ${now.target} for everyone, and Burl can’t undo that.` +
+              (now.authors.every((a) => a.yours) ? ` If you amended or rebased, ${n === 1 ? 'this is the old version' : 'these are the old versions'}.` : ''),
+            list: [...now.commits.slice(0, 5).map((c) => ({ text: c.subject, note: `${shortHash(c.hash)} · ${c.yours ? 'you' : c.author}` })), ...(n > 5 ? [{ more: `and ${n - 5} more` }] : [])],
+            confirmLabel: `Remove ${many(n, 'commit')}`,
+            danger: true,
+          }
+        : {
+            title: `Force push ${local.name}?`,
+            message: `Replaces ${now.target} with your version. No work on the server is lost: every change there is in yours too.`,
+            confirmLabel: 'Force push',
+          },
+    );
+    return ok ? pushDrop(local, now.remote, now.branch, { expect: now.hash }) : null;
+  }
+
   // ------------------------------------------------------------ branches
+
+  /** "Starts from main at 7ea240d. Your 4 uncommitted changes come along." */
+  function startsFrom(start, switching) {
+    const s = ctx().snap;
+    const at = start || s?.head;
+    if (!at) return null;
+    const c = start && s.commits.find((x) => x.hash === start);
+    const from = start && start !== s.head ? `Starts from ${shortHash(start)}${c ? `, “${c.subject}”` : ''}.` : `Starts from ${s.branch || 'HEAD'} at ${shortHash(at)}.`;
+    const n = s.status.staged.length + s.status.unstaged.length;
+    return n && switching ? `${from} Your ${n === 1 ? 'uncommitted change comes' : `${n.toLocaleString()} uncommitted changes come`} along.` : from;
+  }
 
   async function createBranch(start = null, presetName = '') {
     const v = await ui.prompt({
       title: start ? `New branch at ${shortHash(start)}` : 'New branch',
-      fields: [BRANCH_FIELD(cleanBranchName(presetName)), { name: 'checkout', label: 'Check out after creating', type: 'checkbox', value: true }],
+      message: (v) => startsFrom(start, v.checkout),
+      fields: [BRANCH_FIELD(ctx().snap, cleanName(presetName)), { name: 'checkout', label: 'Check out after creating', type: 'checkbox', value: true }],
       confirmLabel: 'Create branch',
     });
-    const name = cleanBranchName(v?.name);
+    const name = cleanName(v?.name);
     if (!name) return;
     const prev = ctx().snap?.branch || headNow();
     return run('Create branch', () => git.createBranch(root(), name, start, v.checkout), {
@@ -516,7 +629,7 @@ export function createActions(getCtx) {
   const checkoutCommit = (hash) => checkoutWithStashOffer(`Checkout ${shortHash(hash)}`, () => git.checkout(root(), hash));
 
   async function deleteBranch(name) {
-    if (!(await ui.confirm({ title: `Delete branch “${name}”?`, message: 'The local branch is deleted. Commits that are on other branches stay. You can undo this.', confirmLabel: 'Delete', danger: true }))) return;
+    if (!(await ui.confirm({ title: `Delete branch “${name}”?`, message: 'The local branch is deleted. Commits that are on other branches stay. You can undo this.', confirmLabel: 'Delete', danger: true, undoable: true }))) return;
     const hash = ctx().snap?.refs.local.find((b) => b.name === name)?.hash;
     const undo = hash ? { label: `delete of ${name}`, fn: () => git.restoreBranch(root(), name, hash), anyHead: true } : null;
     return run('Delete branch', () => git.deleteBranch(root(), name, false), {
@@ -526,9 +639,10 @@ export function createActions(getCtx) {
         if (/not fully merged/i.test(`${e.message}\n${e.stderr}`)) {
           const force = await ui.confirm({
             title: `“${name}” isn’t fully merged`,
-            message: 'It has commits that aren’t on any other branch. Deleting it may lose them. Delete anyway?',
+            message: 'It has commits that aren’t on any other branch. Undo brings the branch back with them, until you quit Burl.',
             confirmLabel: 'Delete anyway',
             danger: true,
+            undoable: true,
           });
           return force ? () => run('Delete branch', () => git.deleteBranch(root(), name, true), { success: `Deleted ${name}`, undo }) : true;
         }
@@ -538,8 +652,8 @@ export function createActions(getCtx) {
   }
 
   async function renameBranch(name) {
-    const v = await ui.prompt({ title: `Rename “${name}”`, fields: [BRANCH_FIELD(name)], confirmLabel: 'Rename' });
-    const next = cleanBranchName(v?.name);
+    const v = await ui.prompt({ title: `Rename “${name}”`, fields: [BRANCH_FIELD(ctx().snap, name, name)], confirmLabel: 'Rename' });
+    const next = cleanName(v?.name);
     if (!next || next === name) return;
     return run('Rename branch', () => git.renameBranch(root(), name, next), { success: `Renamed to ${next}`, undo: { label: `rename to ${next}`, fn: () => git.renameBranch(root(), next, name), anyHead: true } });
   }
@@ -549,17 +663,12 @@ export function createActions(getCtx) {
     return run('Delete remote branch', () => git.deleteRemoteBranch(root(), pill.remote, pill.short), { network: true, success: `Deleted ${pill.name}` });
   }
 
-  const merge = (ref, opts = {}) => {
-    const before = headNow();
-    const what = opts.squash ? `Squash-merge ${ref}` : `Merge ${ref}`;
-    return run(what, () => git.merge(root(), ref, opts), {
-      success: opts.squash ? `Changes from ${ref} are staged; commit them to finish` : `Merged ${ref}`,
-      undo: () => (headNow() !== before ? backTo(`merge of ${ref}`, before) : null),
-    });
-  };
+  // The menus and the palette do what dragging does: offer to stash, and warn before rewriting pushed commits.
+  const here = () => ({ name: branchName(), hash: headNow(), current: true });
+  const asRef = ({ kind, name }) => ({ name, full: `refs/${kind === 'remote' ? 'remotes' : kind === 'tag' ? 'tags' : 'heads'}/${name}` });
+  const merge = (ref, opts = {}) => mergeDrop(here(), asRef(ref), opts);
   const rebase = (onto) => {
-    const before = headNow();
-    return run(`Rebase onto ${onto}`, () => git.rebase(root(), onto), { success: `Rebased onto ${onto}`, undo: backTo(`rebase onto ${onto}`, before) });
+    return rebaseDrop(here(), asRef(onto));
   };
 
   // ------------------------------------------------------------ dragging branches (docs/DRAG_AND_DROP.md)
@@ -626,7 +735,7 @@ export function createActions(getCtx) {
       case 'reset-source': return resetDrop(S, T, rel.ahead);
       case 'push': return pushDrop(S, T.remote, T.short);
       case 'push-target': return pushDrop(T, S.remote, S.short);
-      case 'push-force': return forcePushDrop(S, T, rel.behind);
+      case 'push-force': return forcePushTo(S, T.name);
       case 'publish': return pushDrop(S, T.name, S.name);
       case 'push-tag': return run('Push tag', () => git.pushTag(root(), T.name, S.name), { network: true, success: `Pushed ${S.name} to ${T.name}` });
       case 'track': return trackDrop(item.x, item.x === S.name ? T.name : S.name);
@@ -662,7 +771,7 @@ export function createActions(getCtx) {
   // O merged into X, switching to X first when it isn't checked out.
   function mergeDrop(X, O, opts) {
     const prev = ctx().snap?.branch || headNow();
-    const switching = !isCurrent(X.name);
+    const switching = !X.current && !isCurrent(X.name);
     const before = X.hash;
     return withStashOffer(
       opts.squash ? `Squash-merge ${O.name}` : `Merge ${O.name}`,
@@ -680,6 +789,7 @@ export function createActions(getCtx) {
               if (!moved && !switching) return null;
               return {
                 label: `merge of ${O.name} into ${X.name}`,
+                rewrites: true,
                 fn: async () => {
                   if (moved) await git.reset(root(), before, 'keep');
                   if (switching && prev) await git.checkout(root(), prev);
@@ -710,12 +820,13 @@ export function createActions(getCtx) {
   async function rebaseDrop(X, O, { edit = false } = {}) {
     if (!(await confirmPushedRebase(X, O))) return null;
     const prev = ctx().snap?.branch || headNow();
-    const switching = !isCurrent(X.name);
+    const switching = !X.current && !isCurrent(X.name);
     const before = X.hash;
     const r = await withStashOffer(`Rebase ${X.name}`, () => (switching ? git.rebase(root(), revOf(O), X.name) : git.rebase(root(), revOf(O))), {
       success: `Rebased ${X.name} onto ${O.name}`,
       undo: {
         label: `rebase of ${X.name} onto ${O.name}`,
+        rewrites: true,
         fn: async () => {
           await git.reset(root(), before, 'keep');
           if (switching && prev) await git.checkout(root(), prev);
@@ -735,7 +846,7 @@ export function createActions(getCtx) {
     const message = current
       ? `${X.name} will point at the same commit as ${O.name} and your files change to match.${lose} Uncommitted changes are kept; if they would be overwritten, nothing happens and Burl says so. You can undo this.`
       : `${X.name} will point at the same commit as ${O.name}.${lose} Your files don’t change, because ${X.name} isn’t checked out. You can undo this.`;
-    if (!(await ui.confirm({ title: `Reset ${X.name} to ${O.name}?`, message, confirmLabel: `Reset ${X.name}`, danger: n > 0 }))) return null;
+    if (!(await ui.confirm({ title: `Reset ${X.name} to ${O.name}?`, message, confirmLabel: `Reset ${X.name}`, danger: n > 0, undoable: true }))) return null;
     const before = X.hash;
     const label = `reset of ${X.name} to ${O.name}`;
     if (current) {
@@ -757,27 +868,26 @@ export function createActions(getCtx) {
 
   // A push can't be taken back from Burl, so there is no undo entry.
   const remoteMoved = async (e) => {
-    if (!/\[rejected\]|non-fast-forward|fetch first|stale info/i.test(e.stderr || '')) return null;
+    if (!REJECTED.test(e.stderr || '')) return null;
     const choice = await ui.choose({ title: 'Push was rejected', message: 'The remote has changed since your last fetch.', choices: [{ id: 'fetch', label: 'Fetch', primary: true }] });
     return choice === 'fetch' ? () => fetch() : true;
   };
 
-  function pushDrop(local, remote, remoteBranch, { force = false } = {}) {
-    return run(force ? 'Force push' : 'Push', () => git.pushBranch(root(), remote, local.name, remoteBranch, { force, setUpstream: !local.upstream }), {
+  // `expect` forces it, replacing that commit and no other (forcePushTo is the only caller that does).
+  function pushDrop(local, remote, remoteBranch, { expect = null } = {}) {
+    return run(expect ? 'Force push' : 'Push', () => git.pushBranch(root(), remote, local.name, remoteBranch, { ...(expect ? { force: true, expect } : {}), setUpstream: !local.upstream }), {
       network: true,
-      success: `Pushed ${local.name} to ${remote}/${remoteBranch}`,
-      onError: remoteMoved,
+      success: `${expect ? 'Force-pushed' : 'Pushed'} ${local.name} to ${remote}/${remoteBranch}`,
+      onError: async (e) => {
+        if (!expect || !REJECTED.test(e.stderr || '')) return remoteMoved(e);
+        const again = await ui.confirm({
+          title: 'Nothing was pushed',
+          message: `Someone pushed to ${remote}/${remoteBranch} after Burl checked it, so the force push was refused. Look again to see what’s there now.`,
+          confirmLabel: 'Look again…',
+        });
+        return again ? () => forcePushTo(local, `${remote}/${remoteBranch}`) : true;
+      },
     });
-  }
-
-  async function forcePushDrop(S, T, b) {
-    const ok = await ui.confirm({
-      title: `Force push ${S.name} to ${T.name}?`,
-      message: `${T.name} has ${b === 1 ? '1 commit' : `${b} commits`} that ${S.name} doesn’t. They’ll be removed from ${T.name} for everyone. Burl refuses if someone has pushed since your last fetch. This can’t be undone from Burl.`,
-      confirmLabel: 'Force push',
-      danger: true,
-    });
-    return ok ? pushDrop(S, T.remote, T.short, { force: true }) : null;
   }
 
   function trackDrop(x, upstream) {
@@ -810,15 +920,15 @@ export function createActions(getCtx) {
     const doCommit = () =>
       run(amend ? 'Amend commit' : 'Commit', () => git.commit(root(), message, { amend, ...opts }), {
         success: amend ? 'Commit amended' : 'Committed',
-        undo: before ? { label: amend ? `amend of “${subject}”` : `commit “${subject}”`, fn: () => git.reset(root(), before, 'soft') } : null,
+        undo: before ? { label: amend ? `amend of “${subject}”` : `commit “${subject}”`, commit: !amend, rewrites: true, fn: () => git.reset(root(), before, 'soft') } : null,
         onError: async (e) => {
           if (/Please tell me who you are|empty ident|unable to auto-detect email/i.test(`${e.message}\n${e.stderr}`)) {
             const v = await ui.prompt({
               title: 'Who is committing?',
               message: 'Git needs a name and email to put on your commits. This is saved in your global git config.',
               fields: [
-                { name: 'name', label: 'Name', autofocus: true },
-                { name: 'email', label: 'Email', placeholder: 'you@example.com' },
+                required({ name: 'name', label: 'Name', autofocus: true }),
+                required({ name: 'email', label: 'Email', placeholder: 'you@example.com', validate: emailProblem }),
               ],
               confirmLabel: 'Save and commit',
             });
@@ -848,19 +958,45 @@ export function createActions(getCtx) {
 
   async function reset(hash, mode) {
     const branch = ctx().snap?.branch || 'HEAD';
-    if (mode === 'hard') {
-      const ok = await ui.confirm({
-        title: `Hard reset ${branch} to ${shortHash(hash)}?`,
-        message: 'All uncommitted changes will be lost, and commits after this one will no longer be on the branch.',
-        confirmLabel: 'Reset hard',
-        danger: true,
-      });
-      if (!ok) return;
-    }
+    if (mode === 'hard') return resetHard(hash, branch);
     const before = headNow();
     return run('Reset', () => git.reset(root(), hash, mode), {
       success: `Reset ${branch} to ${shortHash(hash)} (${mode})`,
-      undo: before ? { label: `reset to ${shortHash(hash)}`, fn: () => git.reset(root(), before, mode === 'hard' ? 'keep' : mode === 'soft' ? 'soft' : 'mixed') } : null,
+      undo: before ? { label: `reset to ${shortHash(hash)}`, rewrites: true, fn: () => git.reset(root(), before, mode === 'soft' ? 'soft' : 'mixed') } : null,
+    });
+  }
+
+  // Uncommitted changes are copied aside first, so Undo brings back both the commits and them.
+  async function resetHard(hash, branch) {
+    let now;
+    try {
+      now = await git.resetPreview(root());
+    } catch (e) {
+      return ui.error('Reset failed', e);
+    }
+    const lost = now.tooBig;
+    const names = inWords(lost.length > 3 ? [...lost.slice(0, 3), `${lost.length - 3} more`] : lost);
+    const ok = await ui.confirm({
+      title: `Hard reset ${branch} to ${shortHash(hash)}?`,
+      message:
+        `${now.files ? 'Your uncommitted changes are put aside, and commits' : 'Commits'} after this one leave the branch. Undo brings ${now.files ? 'both' : 'them'} back, until you quit Burl.` +
+        (lost.length ? `\n\nToo big to put aside, so ${lost.length === 1 ? 'its changes' : 'their changes'} will be lost: ${names}.` : ''),
+      confirmLabel: 'Reset hard',
+      danger: true,
+      undoable: !lost.length,
+    });
+    if (!ok) return null;
+    const before = headNow();
+    return run('Reset', () => git.resetHard(root(), hash, lost), {
+      success: `Reset ${branch} to ${shortHash(hash)} (hard)`,
+      offerUndo: true,
+      undo: (r) =>
+        before && {
+          label: `hard reset to ${shortHash(hash)}`,
+          rewrites: true,
+          done: r.backup ? 'The commits and your changes are back. What was staged is now unstaged.' : null,
+          fn: () => git.undoResetHard(root(), before, r.backup),
+        },
     });
   }
 
@@ -868,12 +1004,12 @@ export function createActions(getCtx) {
     const s = ctx().snap;
     const head = s?.commits.find((c) => c.hash === s.head);
     if (!head || head.parents.length === 0) return ui.toast('There is no commit to undo.');
-    const pushed = !!s.upstream && s.ahead === 0;
+    const pushed = !!onServer();
     const ok = await ui.confirm({
       title: 'Undo last commit?',
       message:
         `“${head.subject}” will be removed from ${s.branch || 'HEAD'}. Its changes stay staged in your working directory.` +
-        (pushed ? `\n\nThis commit is already pushed to ${s.upstream}. After undoing it you’d need to force push.` : ''),
+        (pushed ? `\n\n${pushedWarning('This commit is')}` : ''),
       confirmLabel: 'Undo commit',
       danger: pushed,
     });
@@ -888,7 +1024,7 @@ export function createActions(getCtx) {
     const v = await ui.prompt({
       title: `New tag at ${shortHash(hash)}`,
       fields: [
-        { name: 'name', label: 'Tag name', placeholder: 'v1.0.0', autofocus: true },
+        required({ name: 'name', label: 'Tag name', placeholder: 'v1.0.0', autofocus: true, validate: (v) => tagProblem(v, (ctx().snap?.refs.tags || []).map((t) => t.name)) }),
         { name: 'message', label: 'Message (optional, makes an annotated tag)', placeholder: '' },
       ],
       confirmLabel: 'Create tag',
@@ -899,7 +1035,7 @@ export function createActions(getCtx) {
   }
 
   async function deleteTag(name) {
-    if (!(await ui.confirm({ title: `Delete tag “${name}”?`, message: 'Only the local tag is deleted.', confirmLabel: 'Delete', danger: true }))) return;
+    if (!(await ui.confirm({ title: `Delete tag “${name}”?`, message: 'Only the local tag is deleted. You can undo this.', confirmLabel: 'Delete', danger: true, undoable: true }))) return;
     const t = ctx().snap?.refs.tags.find((x) => x.name === name);
     return run('Delete tag', () => git.deleteTag(root(), name), { success: `Deleted tag ${name}`, undo: t ? { label: `delete of tag ${name}`, fn: () => git.createTag(root(), name, t.hash, null), anyHead: true } : null });
   }
@@ -922,61 +1058,153 @@ export function createActions(getCtx) {
     const names = files.map((f) => f.path);
     const ok = await ui.confirm({
       title: files.length === 1 ? `Discard changes to ${names[0]}?` : `Discard changes to ${files.length} files?`,
-      message: files.some((f) => f.status === '?') ? 'New files will be deleted. You can undo this with Undo in the toolbar.' : 'Your unstaged changes will be removed. You can undo this with Undo in the toolbar.',
+      message: `${files.some((f) => f.status === '?') ? 'New files will be deleted.' : 'Your unstaged changes will be removed.'} You can undo this until you quit Burl.`,
       confirmLabel: 'Discard',
       danger: true,
+      undoable: true,
     });
     if (!ok) return;
     return run('Discard', () => git.discard(root(), files), {
       success: 'Changes discarded',
-      undo: (r) => (r && r.backup ? { label: `discard of ${files.length === 1 ? names[0].split('/').pop() : `${files.length} files`}`, fn: () => git.restoreBackup(root(), r.backup), anyHead: true } : null),
+      offerUndo: true,
+      undo: (r) => (r && r.backup ? { label: `discard of ${files.length === 1 ? names[0].split('/').pop() : `${files.length} files`}`, fn: () => git.restoreBackup(root(), r.backup, true), anyHead: true } : null),
     });
   }
 
   async function discardAll() {
     const ok = await ui.confirm({
       title: 'Discard all unstaged changes?',
-      message: 'Unstaged edits are removed and new untracked files are deleted. Staged changes are kept. You can undo this with Undo in the toolbar.',
+      message: 'Unstaged edits are removed and new untracked files are deleted. Staged changes are kept. You can undo this until you quit Burl.',
       confirmLabel: 'Discard all',
       danger: true,
+      undoable: true,
     });
     if (!ok) return;
     return run('Discard all', () => git.discardAll(root()), {
       success: 'Unstaged changes discarded',
-      undo: (r) => (r && r.backup ? { label: 'discard of all changes', fn: () => git.restoreBackup(root(), r.backup), anyHead: true } : null),
+      offerUndo: true,
+      undo: (r) => (r && r.backup ? { label: 'discard of all changes', fn: () => git.restoreBackup(root(), r.backup, true), anyHead: true } : null),
     });
   }
 
-  const applyPatch = (label, patch, opts) => run(label, () => git.applyPatch(root(), patch, opts));
+  const applyPatch = (label, patch, opts, more = {}) => run(label, () => git.applyPatch(root(), patch, opts), more);
+
+  /** Takes a hunk or some lines (`n` of them) out of the file. No question: the same patch puts them back. */
+  function discardPatch(path, patch, n) {
+    return applyPatch('Discard', patch, { reverse: true }, {
+      success: `Discarded ${many(n, 'line')}`,
+      offerUndo: true,
+      undo: { label: `discard of ${many(n, 'line')} in ${path.split('/').pop()}`, anyHead: true, patch: path, fn: () => git.applyPatch(root(), patch, {}) },
+    });
+  }
+
+  // Undoing a stash pops that very stash, wherever it is in the list by then.
+  const unstash = () => {
+    const h = ctx().snap?.stashes[0]?.hash;
+    return h
+      ? {
+          label: 'stash',
+          fn: () => {
+            const st = ctx().snap.stashes.find((x) => x.hash === h);
+            if (!st) throw new Error('That stash isn’t in the list any more.');
+            return git.stashPop(root(), st.ref);
+          },
+        }
+      : null;
+  };
 
   async function stash() {
     const s = ctx().snap;
     const n = s ? s.status.staged.length + s.status.unstaged.length : 0;
     if (!n) return ui.toast('Nothing to stash; your working directory is clean.');
-    return run('Stash', () => git.stashSave(root(), ''), { success: 'Changes stashed', undo: { label: 'stash', fn: () => git.stashPop(root(), 'stash@{0}') } });
+    return run('Stash', () => git.stashSave(root(), ''), { success: 'Changes stashed', undo: unstash });
   }
 
   async function stashWithMessage() {
     const v = await ui.prompt({ title: 'Stash changes', fields: [{ name: 'message', label: 'Message', placeholder: 'What were you working on?', autofocus: true }], confirmLabel: 'Stash' });
     if (!v) return;
-    return run('Stash', () => git.stashSave(root(), v.message.trim()), { success: 'Changes stashed' });
+    return run('Stash', () => git.stashSave(root(), v.message.trim()), { success: 'Changes stashed', undo: unstash });
   }
 
   function pop(ref) {
     const s = ctx().snap;
     if (!s?.stashes.length) return ui.toast('There are no stashes.');
-    return run('Pop stash', () => git.stashPop(root(), ref || s.stashes[0].ref), { success: 'Stash popped' });
+    const st = s.stashes.find((x) => x.ref === ref) || s.stashes[0];
+    return run('Pop stash', () => git.stashPop(root(), ref || st.ref), {
+      success: 'Stash popped',
+      undo: { label: 'pop: put the stash back in the list', done: 'The stash is back in the list. Your files keep its changes.', fn: () => git.stashStore(root(), st.hash, st.subject), anyHead: true },
+    });
   }
   const applyStash = (ref) => run('Apply stash', () => git.stashApply(root(), ref), { success: 'Stash applied' });
   async function dropStash(st) {
-    if (!(await ui.confirm({ title: 'Delete stash?', message: st.subject, confirmLabel: 'Delete stash', danger: true }))) return;
+    if (!(await ui.confirm({ title: 'Delete stash?', message: `${st.subject}\n\nYou can undo this until you quit Burl.`, confirmLabel: 'Delete stash', danger: true, undoable: true }))) return;
     return run('Delete stash', () => git.stashDrop(root(), st.ref), { success: 'Stash deleted', undo: { label: 'delete of a stash', fn: () => git.stashStore(root(), st.hash, st.subject), anyHead: true } });
   }
 
-  const abort = () => run('Abort', () => git.abortOperation(root()), { success: 'Aborted' });
+  const OPERATION = { merge: 'merge', rebase: 'rebase', 'cherry-pick': 'cherry-pick', revert: 'revert', am: 'patch' };
+
+  // What stopping would throw away: files whose conflicts are resolved, or edits made while a rebase waits.
+  const unfinished = () => {
+    const s = ctx().snap;
+    const paths = new Set([...s.status.staged, ...s.status.unstaged.filter((f) => f.status !== '?')].map((f) => f.path));
+    return { resolved: s.resolved || 0, edited: s.rebase?.editing && !s.resolved ? paths.size : 0 };
+  };
+
+  async function abort() {
+    const op = OPERATION[ctx().snap?.state] || 'operation';
+    const { resolved, edited } = unfinished();
+    if (resolved || edited) {
+      const n = resolved || edited;
+      const ok = await ui.confirm({
+        title: `Abort the ${op}?`,
+        message: `${many(n, 'file')} you’ve ${resolved ? 'already resolved' : 'changed'} ${n === 1 ? 'goes' : 'go'} back to how ${n === 1 ? 'it was' : 'they were'} before the ${op}. This can’t be undone.`,
+        confirmLabel: `Abort ${op}`,
+        danger: true,
+      });
+      if (!ok) return null;
+    }
+    return run('Abort', () => git.abortOperation(root()), { success: `Stopped the ${op}` });
+  }
   const continueOp = () => run('Continue', () => git.continueOperation(root()), { success: 'Done' });
-  const skip = () => run('Skip commit', () => git.skipRebaseCommit(root()));
-  const resolve = (file, side) => run('Resolve', () => git.resolveConflict(root(), file, side));
+  async function skip() {
+    const { resolved } = unfinished();
+    const what = ctx().snap?.state === 'am' ? 'patch' : 'commit';
+    if (resolved) {
+      const ok = await ui.confirm({
+        title: `Skip this ${what}?`,
+        message: `It’s left out of the ${OPERATION[ctx().snap.state] || 'operation'}, along with the ${many(resolved, 'file')} you’ve resolved for it. This can’t be undone.`,
+        confirmLabel: `Skip ${what}`,
+        danger: true,
+      });
+      if (!ok) return null;
+    }
+    return run(`Skip ${what}`, () => git.skipRebaseCommit(root()));
+  }
+
+  /** side: 'ours' | 'theirs' | 'delete', or null for the file as it is (refused while it still has conflict markers). */
+  async function resolve(file, side = null) {
+    const r = await run('Resolve', async () => {
+      try {
+        await git.resolveConflict(root(), file, side, false);
+        return { resolved: true };
+      } catch (e) {
+        if (e.code === 'MARKERS_LEFT') return { markers: true };
+        throw e;
+      }
+    });
+    if (!r?.markers) return r;
+    const pick = await ui.choose({
+      title: `${file.split('/').pop()} still has conflict markers`,
+      message: 'Lines like <<<<<<< are still in the file. Open it to pick what to keep.',
+      choices: [
+        { id: 'force', label: 'Mark resolved anyway', danger: true },
+        { id: 'open', label: 'Open it', primary: true },
+      ],
+    });
+    if (pick === 'open') ctx().openConflict(file);
+    if (pick === 'force') return run('Resolve', () => git.resolveConflict(root(), file, null, true));
+    return null;
+  }
   const ignore = (file, pattern = false) => run('Ignore', () => git.addToGitignore(root(), file, pattern), { success: `Added ${file} to .gitignore` });
 
   // ------------------------------------------------------------ menus
@@ -985,39 +1213,52 @@ export function createActions(getCtx) {
     const s = ctx().snap;
     const isHead = c.hash === s.head;
     const branch = s.branch || 'HEAD';
-    const can = (k) => check(k, [c.hash]);
-    const opt = (id, label, k, extra = {}) => {
-      const r = k ? can(k) : { ok: true };
-      return { id, label, enabled: r.ok && extra.enabled !== false, hint: r.ok ? extra.hint : r.why, icon: extra.icon, danger: extra.danger };
-    };
     const host = hosting();
     const bis = s.bisect;
+    // Why something is off is said once, under its group, not beside each item.
+    const group = (...items) => {
+      const why = [];
+      const out = items.map(([id, label, kind, icon, danger]) => {
+        const r = kind ? check(kind, [c.hash]) : { ok: true };
+        if (!r.ok && !why.includes(r.why)) why.push(r.why);
+        return { id, label, enabled: r.ok, icon, danger };
+      });
+      return [...out, ...why.map((label) => ({ note: true, label }))];
+    };
+    const cherry = check('cherry', [c.hash]).ok;
     const id = await popupMenu([
       { id: 'checkout', label: 'Checkout this commit', enabled: !isHead },
-      { type: 'separator' },
       { id: 'branch', label: 'Create branch here…', icon: 'branch' },
-      opt('cherry', `Cherry-pick onto ${branch}`, 'cherry', { icon: 'commit' }),
-      { label: 'Cherry-pick options', submenu: [{ id: 'cherry-nocommit', label: 'Apply the changes without committing' }, { id: 'cherry-x', label: 'Cherry-pick and note the original SHA (-x)' }] },
+      { id: 'tag', label: 'Create tag here…', icon: 'tag' },
+      { type: 'separator' },
+      ...group(['cherry', `Cherry-pick onto ${branch}`, 'cherry', 'commit']),
+      { id: 'revert', label: 'Revert commit', icon: 'undo' },
       {
         label: `Reset ${branch} to this commit`,
         submenu: [
           { id: 'reset-soft', label: 'Soft: keep all changes staged' },
           { id: 'reset-mixed', label: 'Mixed: keep changes in working dir' },
-          { id: 'reset-hard', label: 'Hard: discard all changes' },
+          { id: 'reset-hard', label: 'Hard: discard all changes…', danger: true },
         ],
       },
-      opt('reword', 'Edit commit message…', 'reword', { icon: 'edit' }),
-      { id: 'revert', label: 'Revert commit', icon: 'undo' },
-      { type: 'separator' },
-      opt('drop', 'Drop commit…', 'drop', { icon: 'trash', danger: true }),
-      opt('up', 'Move commit up', 'up', { icon: 'arrowUp' }),
-      opt('down', 'Move commit down', 'down', { icon: 'arrowDown' }),
-      opt('interactive', 'Interactive rebase from here…', 'interactive', { icon: 'list' }),
       ...(isHead && c.parents.length ? [{ id: 'undo', label: 'Undo this commit (keep changes)' }] : []),
       { type: 'separator' },
-      bis
-        ? {
+      ...group(
+        ['reword', 'Edit commit message…', 'reword', 'edit'],
+        ['up', 'Move commit up', 'up', 'arrowUp'],
+        ['down', 'Move commit down', 'down', 'arrowDown'],
+        ['interactive', 'Interactive rebase from here…', 'interactive', 'list'],
+        ['drop', 'Drop commit…', 'drop', 'trash', true],
+      ),
+      { type: 'separator' },
+      { id: 'compare-wt', label: 'Compare with working copy', icon: 'split' },
+      { id: 'browse', label: 'Browse files at this commit…', icon: 'folder' },
+      { id: 'copy-sha', label: 'Copy commit SHA', icon: 'copy' },
+      ...(host ? [{ id: 'copy-link', label: `Copy link on ${host.name}`, icon: 'link' }, { id: 'open-link', label: `Open on ${host.name}`, icon: 'external' }] : []),
+      ...(bis
+        ? [{
             label: 'Bisect',
+            icon: 'target',
             submenu: [
               { id: 'bisect-good', label: 'Mark this commit good' },
               { id: 'bisect-bad', label: 'Mark this commit bad' },
@@ -1025,17 +1266,20 @@ export function createActions(getCtx) {
               { type: 'separator' },
               { id: 'bisect-reset', label: 'Stop bisecting' },
             ],
-          }
-        : { id: 'bisect', label: 'Find the commit that broke something (bisect)…', icon: 'target', enabled: !!s.head && !isHead },
+          }]
+        : []),
       { type: 'separator' },
-      { id: 'compare-wt', label: 'Compare with working copy', icon: 'split' },
-      { id: 'browse', label: 'Browse files at this commit…', icon: 'folder' },
-      { id: 'copy-sha', label: 'Copy commit SHA', icon: 'copy' },
-      { id: 'copy-msg', label: 'Copy commit message' },
-      ...(host ? [{ id: 'copy-link', label: `Copy link on ${host.name}`, icon: 'link' }, { id: 'open-link', label: `Open on ${host.name}`, icon: 'external' }] : []),
-      { id: 'patch', label: 'Save as patch file…', icon: 'download' },
-      { type: 'separator' },
-      { id: 'tag', label: 'Create tag here…', icon: 'tag' },
+      {
+        label: 'More',
+        submenu: [
+          { id: 'cherry-nocommit', label: 'Cherry-pick without committing', enabled: cherry },
+          { id: 'cherry-x', label: 'Cherry-pick and note the original SHA (-x)', enabled: cherry },
+          ...(bis ? [] : [{ id: 'bisect', label: 'Find the commit that broke something (bisect)…', icon: 'target', enabled: !!s.head && !isHead }]),
+          { type: 'separator' },
+          { id: 'copy-msg', label: 'Copy commit message' },
+          { id: 'patch', label: 'Save as patch file…', icon: 'download' },
+        ],
+      },
     ]);
     switch (id) {
       case 'checkout': return checkoutCommit(c.hash);
@@ -1104,7 +1348,7 @@ export function createActions(getCtx) {
         { id: 'branch', label: 'Create branch here…' },
         { id: 'worktree', label: 'Check out in a new worktree…', icon: 'tree', enabled: !pill.isHead },
         { id: 'rename', label: 'Rename…' },
-        { id: 'delete', label: `Delete ${pill.name}…`, enabled: !pill.isHead },
+        { id: 'delete', label: `Delete ${pill.name}…`, enabled: !pill.isHead, danger: true },
         ...(twin ? [{ id: 'delete-both', label: `Delete ${pill.name} and ${twin.name}…`, enabled: !pill.isHead, danger: true }] : []),
         { type: 'separator' },
         { id: 'copy', label: 'Copy branch name' },
@@ -1118,7 +1362,7 @@ export function createActions(getCtx) {
         ...(cur ? [{ id: 'merge', label: `Merge ${pill.name} into ${cur}` }, { id: 'rebase', label: `Rebase ${cur} onto ${pill.name}` }] : []),
         { type: 'separator' },
         { id: 'branch', label: 'Create branch here…' },
-        { id: 'delete-remote', label: `Delete ${pill.short} from ${pill.remote}…` },
+        { id: 'delete-remote', label: `Delete ${pill.short} from ${pill.remote}…`, danger: true },
         { type: 'separator' },
         { id: 'copy', label: 'Copy branch name' },
         ...viewItems,
@@ -1128,10 +1372,12 @@ export function createActions(getCtx) {
         { id: 'checkout', label: `Checkout ${pill.name}` },
         { id: 'push-tag', label: 'Push tag to remote' },
         { id: 'push-tags', label: 'Push all tags' },
-        { id: 'delete-tag', label: `Delete ${pill.name}…` },
-        { id: 'delete-remote-tag', label: `Delete ${pill.name} from the remote…` },
         { type: 'separator' },
         { id: 'copy', label: 'Copy tag name' },
+        { type: 'separator' },
+        { id: 'delete-tag', label: `Delete ${pill.name}…`, danger: true },
+        { type: 'separator' },
+        { id: 'delete-remote-tag', label: `Delete ${pill.name} from the remote…`, danger: true },
       ];
     } else {
       items = [{ id: 'branch', label: 'Create branch here…' }];
@@ -1142,8 +1388,8 @@ export function createActions(getCtx) {
       case 'checkout': return checkout(pill);
       case 'push': return push();
       case 'pull': return pull();
-      case 'merge': return merge(pill.kind === 'tag' ? `refs/tags/${pill.name}` : pill.name);
-      case 'rebase': return rebase(pill.name);
+      case 'merge': return merge(pill);
+      case 'rebase': return rebase(pill);
       case 'branch': return createBranch(hash);
       case 'rename': return renameBranch(pill.name);
       case 'delete': return deleteBranch(pill.name);
@@ -1152,8 +1398,8 @@ export function createActions(getCtx) {
       case 'delete-tag': return deleteTag(pill.name);
       case 'copy': return app.copy(pill.name).then(() => ui.toast('Copied'));
       case 'pr': return app.openExternal(host.prUrl(pill.kind === 'remote' ? pill.short : pill.name));
-      case 'merge-noff': return merge(pill.name, { noFf: true });
-      case 'merge-squash': return merge(pill.name, { squash: true });
+      case 'merge-noff': return merge(pill, { noFf: true });
+      case 'merge-squash': return merge(pill, { squash: true });
       case 'worktree': return worktreeAdd(pill.name);
       case 'push-tags': return pushAllTags();
       case 'delete-remote-tag': return deleteRemoteTag(pill.name);
@@ -1165,17 +1411,26 @@ export function createActions(getCtx) {
       case 'track': return run('Track', () => git.setUpstream(root(), pill.name, twin.name), { success: `${pill.name} now tracks ${twin.name}` });
       case 'copy-branch-link': return app.copy(host.branchUrl(pill.name)).then(() => ui.toast('Link copied'));
       case 'delete-both': {
+        const n = await git.onlyOn(root(), pill.name, twin.name).catch(() => 0);
         const ok = await ui.confirm({
           title: `Delete ${pill.name} here and on ${twin.remote}?`,
-          message: 'The local branch is deleted, and the branch on the server is deleted for everyone.',
+          message:
+            `The branch on ${twin.remote} is deleted for everyone.` +
+            (n ? ` ${many(n, 'commit')} ${n === 1 ? 'isn’t' : 'aren’t'} on any other branch.` : '') +
+            ` Undo brings back your local branch${n ? ' with its commits' : ''}, but not the one on ${twin.remote}.`,
           confirmLabel: 'Delete both',
           danger: true,
         });
         if (!ok) return;
+        // the server first: if that fails, both are still there
         return run('Delete branch', async () => {
-          await git.deleteBranch(root(), pill.name, true);
           await git.deleteRemoteBranch(root(), twin.remote, twin.short);
-        }, { network: true, success: `Deleted ${pill.name} and ${twin.name}` });
+          await git.deleteBranch(root(), pill.name, true);
+        }, {
+          network: true,
+          success: `Deleted ${pill.name} and ${twin.name}`,
+          undo: { label: `delete of ${pill.name} (here only)`, fn: () => git.restoreBranch(root(), pill.name, hash), anyHead: true },
+        });
       }
     }
   }
@@ -1183,11 +1438,18 @@ export function createActions(getCtx) {
   /** where: unstaged | staged | conflict | commit (with rev = that commit) */
   async function fileMenu(file, where, rev = null) {
     const items = [];
+    let anchor;
     const ext = /\.([^./]+)$/.exec(file.path)?.[1];
     const dir = file.path.includes('/') ? file.path.slice(0, file.path.lastIndexOf('/')) : null;
-    if (where === 'unstaged') items.push({ id: 'stage', label: 'Stage file' }, { id: 'discard', label: 'Discard changes…' }, { id: 'stash-file', label: 'Stash this file', icon: 'stash' });
+    if (where === 'unstaged') items.push({ id: 'stage', label: 'Stage file' }, { id: 'discard', label: 'Discard changes…', danger: true }, { id: 'stash-file', label: 'Stash this file', icon: 'stash' });
     if (where === 'staged') items.push({ id: 'unstage', label: 'Unstage file' }, { id: 'stash-file', label: 'Stash this file', icon: 'stash' });
-    if (where === 'conflict') items.push({ id: 'ours', label: 'Take current version (ours)' }, { id: 'theirs', label: 'Take incoming version (theirs)' }, { id: 'resolved', label: 'Mark as resolved' });
+    if (where === 'conflict') {
+      const at = pointer();
+      const names = await git.conflictLabels(root()).catch(() => null);
+      const side = (s, other) => (names?.[s] ? { id: s, label: `Use the version from ${names[s].length > 40 ? `${names[s].slice(0, 39)}…` : names[s]}`, hint: names[`${s}Hint`] } : { id: s, label: other });
+      items.push(side('ours', 'Use the first version'), side('theirs', 'Use the second version'), { id: 'resolved', label: 'Mark as resolved' });
+      anchor = at;
+    }
     if (where === 'commit' && rev) items.push({ id: 'restore', label: 'Restore the file to this version…', icon: 'undo', enabled: file.status !== 'D' });
     if (items.length) items.push({ type: 'separator' });
     items.push(
@@ -1211,7 +1473,7 @@ export function createActions(getCtx) {
         },
       );
     }
-    const id = await popupMenu(items);
+    const id = await popupMenu(items, anchor);
     switch (id) {
       case 'stash-file': return stashFiles([file.path, ...(file.origPath ? [file.origPath] : [])]);
       case 'restore': return restoreFile(rev, file.path);
@@ -1232,12 +1494,30 @@ export function createActions(getCtx) {
     }
   }
 
+  /** The same for several files at once, from unstaged | staged | conflict. */
+  async function filesMenu(files, where) {
+    const n = files.length;
+    const paths = files.flatMap((f) => (f.origPath ? [f.path, f.origPath] : [f.path]));
+    const items = [];
+    if (where === 'unstaged') items.push({ id: 'stage', label: `Stage ${n} files` }, { id: 'discard', label: `Discard changes to ${n} files…`, danger: true });
+    if (where === 'staged') items.push({ id: 'unstage', label: `Unstage ${n} files` });
+    if (where !== 'conflict') items.push({ id: 'stash', label: `Stash ${n} files`, icon: 'stash' }, { type: 'separator' });
+    items.push({ id: 'copy', label: `Copy ${n} paths` });
+    switch (await popupMenu(items)) {
+      case 'stage': return stage(files.map((f) => f.path));
+      case 'unstage': return unstage(paths);
+      case 'discard': return discard(files);
+      case 'stash': return stashFiles(paths);
+      case 'copy': return app.copy(files.map((f) => f.path).join('\n')).then(() => ui.toast('Paths copied'));
+    }
+  }
+
   async function stashMenu(st) {
     const id = await popupMenu([
       { id: 'apply', label: 'Apply stash' },
       { id: 'pop', label: 'Pop stash' },
       { type: 'separator' },
-      { id: 'drop', label: 'Delete stash…' },
+      { id: 'drop', label: 'Delete stash…', danger: true },
     ]);
     if (id === 'apply') return applyStash(st.ref);
     if (id === 'pop') return pop(st.ref);
@@ -1273,7 +1553,7 @@ export function createActions(getCtx) {
     );
     if (id === 'stash') return stash();
     if (id === 'message') return stashWithMessage();
-    if (id === 'staged') return run('Stash', () => git.stashSave(root(), 'Staged changes', { staged: true }), { success: 'Staged changes stashed' });
+    if (id === 'staged') return run('Stash', () => git.stashSave(root(), 'Staged changes', { staged: true }), { success: 'Staged changes stashed', undo: unstash });
     if (id === 'keep') return run('Stash', () => git.stashSave(root(), '', { keepIndex: true }), { success: 'Changes stashed; staged changes kept' });
   }
 
@@ -1281,22 +1561,12 @@ export function createActions(getCtx) {
     const id = await popupMenu(
       [
         { id: 'push', label: 'Push', icon: 'push', hint: '⇧⌘P' },
-        { id: 'force', label: 'Force push (with lease)…', icon: 'alert' },
+        { id: 'force', label: 'Force push…', icon: 'alert' },
       ],
       anchor,
     );
     if (id === 'push') return push();
     if (id === 'force') return forcePush();
-  }
-
-  async function forcePush() {
-    const ok = await ui.confirm({
-      title: 'Force push?',
-      message: 'This overwrites the remote branch with yours. It’s refused if someone else pushed in the meantime (--force-with-lease).',
-      confirmLabel: 'Force push',
-      danger: true,
-    });
-    if (ok) return push({ force: true });
   }
 
   // ------------------------------------------------------------ graph filters (hide / solo branches)
@@ -1370,7 +1640,7 @@ export function createActions(getCtx) {
   // ------------------------------------------------------------ history tools
 
   async function showReflog() {
-    const v = await ui.custom(ReflogDialog, { root: root(), head: headNow() });
+    const v = await ui.custom(ReflogDialog, { root: root(), head: headNow(), branch: ctx().snap?.branch || null });
     if (!v) return null;
     const e = v.entry;
     if (v.action === 'show') return ctx().selectCommit(e.hash);
@@ -1380,7 +1650,7 @@ export function createActions(getCtx) {
       const ok = await ui.confirm({
         title: `Move ${branch} back to ${shortHash(e.hash)}?`,
         message: `${branch} will point at “${e.subject}”. Uncommitted changes are kept (git refuses if they’d be overwritten). The commits after it stay in Undo history.`,
-        confirmLabel: 'Reset here',
+        confirmLabel: 'Go back',
       });
       if (!ok) return null;
       const before = headNow();
@@ -1397,7 +1667,7 @@ export function createActions(getCtx) {
   async function restoreFile(rev, path) {
     const ok = await ui.confirm({
       title: `Restore ${path.split('/').pop()} to ${shortHash(rev)}?`,
-      message: `Your copy of ${path} is replaced with the version from that commit (staged). You can undo this with Undo in the toolbar.`,
+      message: `Your copy of ${path} is replaced with the version from that commit (staged). You can undo this until you quit Burl.`,
       confirmLabel: 'Restore',
     });
     if (!ok) return null;
@@ -1410,7 +1680,7 @@ export function createActions(getCtx) {
   const stashFiles = (paths) =>
     run('Stash', () => git.stashSave(root(), `Stash of ${paths[0].split('/').pop()}${paths.length > 1 ? ` and ${paths.length - 1} more` : ''}`, { paths }), {
       success: 'Stashed',
-      undo: { label: 'stash', fn: () => git.stashPop(root(), 'stash@{0}') },
+      undo: unstash,
     });
 
   async function applyPatchFile() {
@@ -1423,20 +1693,20 @@ export function createActions(getCtx) {
   // ------------------------------------------------------------ worktrees, submodules, LFS
 
   async function worktreeAdd(branch = null) {
-    const parent = root().replace(/\/[^/]+$/, '');
-    const name = root().split('/').pop();
+    const here = await app.pathParts(root());
+    const folder = (dir, b) => `${dir}${dir.endsWith(here.sep) ? '' : here.sep}${here.name}-${cleanName(b || 'worktree').replace(/[^\p{L}\p{N}_.-]+/gu, '-')}`;
     const v = await ui.prompt({
       title: branch ? `Check out ${branch} in a new worktree` : 'New worktree',
       message: 'A worktree is a second folder of the same repository, on another branch. Work on both at once; they share commits and stashes.',
       fields: [
-        ...(branch ? [] : [{ name: 'branch', label: 'New branch name', placeholder: 'feature/side-quest', autofocus: true }]),
-        { name: 'path', label: 'Folder', value: `${parent}/${name}-${(branch || 'worktree').replace(/[^\w.-]+/g, '-')}`, autofocus: !!branch },
+        ...(branch ? [] : [{ ...BRANCH_FIELD(ctx().snap), name: 'branch', label: 'New branch name', placeholder: 'feature/side-quest' }]),
+        required({ name: 'path', label: 'Folder', from: (v) => folder(here.parent, branch || v.branch), browse: { title: 'Make the worktree’s folder in…', join: (dir, v) => folder(dir, branch || v.branch) }, autofocus: !!branch }),
         { name: 'open', label: 'Open it in a new tab', type: 'checkbox', value: true },
       ],
       confirmLabel: 'Create worktree',
     });
     if (!v) return null;
-    const b = branch || cleanBranchName(v.branch);
+    const b = branch || cleanName(v.branch);
     const path = (v.path || '').trim();
     if (!b || !path) return null;
     const r = await run('New worktree', () => git.worktreeAdd(root(), path, b, !branch, branch ? null : headNow()), { success: `Worktree ready at ${path}` });
@@ -1500,7 +1770,7 @@ export function createActions(getCtx) {
     const v = await ui.prompt({
       title: 'Store files with Git LFS',
       message: 'Large files matching this pattern are kept on the LFS server instead of in every clone. The pattern goes into .gitattributes; commit it.',
-      fields: [{ name: 'pattern', label: 'Pattern', placeholder: '*.psd', autofocus: true }],
+      fields: [required({ name: 'pattern', label: 'Pattern', placeholder: '*.psd', autofocus: true })],
       confirmLabel: 'Track',
     });
     const pattern = (v?.pattern || '').trim();
@@ -1516,8 +1786,8 @@ export function createActions(getCtx) {
     const v = await ui.prompt({
       title: `Edit remote “${name}”`,
       fields: [
-        { name: 'name', label: 'Name', value: name },
-        { name: 'url', label: 'URL', value: url, autofocus: true },
+        required({ name: 'name', label: 'Name', value: name, validate: (v) => remoteProblem(v, ctx().snap?.remotes || [], name) }),
+        required({ name: 'url', label: 'URL', value: url, autofocus: true }),
       ],
       confirmLabel: 'Save',
     });
@@ -1550,10 +1820,10 @@ export function createActions(getCtx) {
     run, fetch, pull, push, addRemote, removeRemote,
     createBranch, checkout, checkoutCommit, deleteBranch, renameBranch, deleteRemoteBranch, merge, rebase, dropRef,
     commit, cherryPick, revert, reset, undoLastCommit, createTag, deleteTag, pushTag,
-    stage, unstage, stageAll, unstageAll, discard, discardAll, applyPatch,
+    stage, unstage, stageAll, unstageAll, discard, discardAll, applyPatch, discardPatch,
     stash, stashWithMessage, pop, applyStash, dropStash,
     abort, continueOp, skip, resolve, ignore,
-    commitMenu, refMenu, fileMenu, stashMenu, pullMenu, pushMenu, stashOptionsMenu: stashMenu2, forcePush,
+    commitMenu, refMenu, fileMenu, filesMenu, stashMenu, pullMenu, pushMenu, stashOptionsMenu: stashMenu2, forcePush,
     historyInfo, check, multiMenu, cherryPickCommits, revertCommits, squashCommits, dropCommits, rewordCommit, moveCommit,
     savePatch, copyShas, compareCommits, githubSlug, hosting,
     undo, undoMenu, graphFilter, setGraphFilter, interactiveRebase, bisectStart, bisectMark, bisectReset,

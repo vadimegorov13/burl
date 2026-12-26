@@ -3,8 +3,10 @@ import { git, app, popupMenu } from '../api.js';
 import { ui } from '../ui.js';
 import { relativeTime, shortHash, splitPath, formatDate } from '../lib/format.js';
 import { languageFor, useHighlighter } from '../lib/highlight.js';
-import { Avatar, Icon, Spinner, StatusBadge } from './common.jsx';
+import { Avatar, FoldArrow, Icon, Spinner, StatusBadge } from './common.jsx';
 import DiffView from './DiffView.jsx';
+import KeyList from './KeyList.jsx';
+import { folderRows } from '../lib/fileList.js';
 
 function useEsc(onClose) {
   useEffect(() => {
@@ -88,7 +90,7 @@ export function FileHistoryView({ root, path, version, mode, setMode, actions, o
         </button>
       </Head>
       <div className="fh-body">
-        <div className="fh-list">
+        <KeyList className="fh-list" label="History" follow>
           {error && <div className="center-message small"><p>{error.message}</p></div>}
           {!list && !error && <div className="center-message small"><Spinner /></div>}
           {list && list.length === 0 && <div className="center-message small"><p>No commits have touched this file yet.</p></div>}
@@ -96,6 +98,12 @@ export function FileHistoryView({ root, path, version, mode, setMode, actions, o
             list.map((x, i) => (
               <div
                 key={x.hash}
+                role="option"
+                aria-selected={i === sel}
+                aria-label={`${x.subject}, ${x.author}, ${relativeTime(x.time)}`}
+                data-key={x.hash}
+                data-name={x.subject}
+                data-enter="dbl"
                 className={`fh-row${i === sel ? ' active' : ''}`}
                 onClick={() => setSel(i)}
                 onDoubleClick={() => onSelectCommit(x.hash)}
@@ -116,7 +124,7 @@ export function FileHistoryView({ root, path, version, mode, setMode, actions, o
                 <StatusBadge status={x.status} />
               </div>
             ))}
-        </div>
+        </KeyList>
         <div className="fh-diff">
           {spec ? (
             <DiffView key={`${spec.hash}:${spec.path}`} root={root} spec={spec} version={version} mode={mode} setMode={setMode} actions={actions} onClose={onClose} embedded />
@@ -202,7 +210,7 @@ export function BlameView({ root, path, rev: startRev, onClose, onSelectCommit, 
           <Icon name="clock" size={13} /> History
         </button>
       </Head>
-      <div className="dv-body blame-body">
+      <KeyList className="dv-body blame-body" label="Lines by commit">
         {error && <div className="center-message small"><Icon name="alert" size={22} /><p>{error.message}</p></div>}
         {!data && !error && <div className="center-message small"><Spinner /></div>}
         {data && (
@@ -213,8 +221,9 @@ export function BlameView({ root, path, rev: startRev, onClose, onSelectCommit, 
                 const local = notCommitted(b.hash);
                 const age = local ? AGE_STEPS : ageOf(c.time);
                 return b.lines.map((l, li) => (
-                  <tr key={`${bi}:${li}`} className={`dl${hover === b.hash ? ' hovered' : ''}${li === 0 ? ' block-start' : ''}`} onMouseEnter={() => setHover(b.hash)}>
+                  <tr key={`${bi}:${li}`} role={li === 0 && !local ? 'option' : undefined} aria-selected={li === 0 && !local ? false : undefined} data-key={`${bi}:${b.hash}`} aria-label={li === 0 && !local ? `${c.summary}, ${c.author}` : undefined} className={`dl${hover === b.hash ? ' hovered' : ''}${li === 0 ? ' block-start' : ''}`} onMouseEnter={() => setHover(b.hash)}>
                     <td
+                      data-enter=""
                       className={`blame-gutter age-${age}`}
                       onClick={() => !local && onSelectCommit(b.hash)}
                       onContextMenu={(e) => {
@@ -244,7 +253,7 @@ export function BlameView({ root, path, rev: startRev, onClose, onSelectCommit, 
             </tbody>
           </table>
         )}
-      </div>
+      </KeyList>
     </div>
   );
 }
@@ -277,10 +286,19 @@ export function TreeView({ root, rev, onClose, onHistory, onBlame }) {
   }, [root, rev, sel]);
 
   const shown = (files || []).filter((f) => !q || f.path.toLowerCase().includes(q.toLowerCase()));
+  // Folders, shut until you open them; a filter shows its matches wherever they are.
+  const [open, setOpen] = useState(() => new Set());
+  const rows = useMemo(() => (q ? shown.map((file) => ({ file, depth: null })) : folderRows(files || [], { has: (d) => !open.has(d) })), [files, q, open]); // eslint-disable-line react-hooks/exhaustive-deps
+  const flip = (d) =>
+    setOpen((s) => {
+      const n = new Set(s);
+      if (!n.delete(d)) n.add(d);
+      return n;
+    });
   const lines = content && typeof content.text === 'string' ? content.text.replace(/\n$/, '').split('\n') : null;
   return (
     <div className="diff-view file-view">
-      <Head icon="folder" title={`Files at ${shortHash(rev)}`} path={sel || ''} onClose={onClose}>
+      <Head icon="folder" title={<>Files at <span className="fv-rev mono">{/^[0-9a-f]{40,}$/.test(rev) ? shortHash(rev) : rev}</span></>} path={sel || ''} onClose={onClose}>
         {sel && (
           <>
             <button className="btn btn-sm ghost" onClick={() => onHistory(sel)}>
@@ -296,20 +314,34 @@ export function TreeView({ root, rev, onClose, onHistory, onBlame }) {
         <div className="fh-list">
           <div className="sb-filter">
             <Icon name="search" size={13} />
-            <input value={q} placeholder={files ? `Filter ${files.length} files` : 'Filter'} spellCheck={false} onChange={(e) => setQ(e.target.value)} />
+            <input value={q} placeholder={files ? `Filter ${files.length} files` : 'Filter'} aria-label="Filter files" spellCheck={false} onChange={(e) => setQ(e.target.value)} />
           </div>
           {error && <p className="dim">{error.message}</p>}
           {!files && !error && <div className="center-message small"><Spinner /></div>}
-          {shown.slice(0, 3000).map((f) => {
-            const { dir, name } = splitPath(f.path);
-            return (
-              <div key={f.path} className={`fh-row tv-row${sel === f.path ? ' active' : ''}`} onClick={() => setSel(f.path)} title={f.path}>
-                <Icon name="file" size={13} />
-                <span className="tv-name">{name}</span>
-                <span className="tv-dir dim">{dir}</span>
-              </div>
-            );
-          })}
+          <KeyList label="Files" role={q ? 'listbox' : 'tree'} follow={!!q}>
+            {rows.slice(0, 3000).map(({ dir, name, depth, file }) => {
+              if (dir) {
+                const isOpen = open.has(dir);
+                return (
+                  <div key={`d:${dir}`} role="treeitem" aria-level={depth + 1} aria-expanded={isOpen} data-key={`d:${dir}`} data-name={name} className="fh-row tv-row" style={{ paddingLeft: 10 + depth * 14 }} onClick={() => flip(dir)} title={dir}>
+                    <FoldArrow open={isOpen} size={11} />
+                    <Icon name="folder" size={13} />
+                    <span className="tv-name">{name}</span>
+                  </div>
+                );
+              }
+              const p = splitPath(file.path);
+              return (
+                <div key={file.path} role={q ? 'option' : 'treeitem'} aria-level={q ? undefined : depth + 1} aria-selected={sel === file.path} data-key={file.path} data-name={p.name} className={`fh-row tv-row${sel === file.path ? ' active' : ''}`} style={q ? undefined : { paddingLeft: 27 + depth * 14 }} onClick={() => setSel(file.path)} title={file.path}>
+                  <Icon name="file" size={13} />
+                  <span className="tv-name">{p.name}</span>
+                  {q && <span className="tv-dir dim">{p.dir}</span>}
+                </div>
+              );
+            })}
+            {files && rows.length === 0 && <p className="dim tv-none">No files match.</p>}
+            {rows.length > 3000 && <p className="dim tv-none">Showing the first 3,000. Filter to find the rest.</p>}
+          </KeyList>
         </div>
         <div className="fh-diff dv-body">
           {!sel && <div className="center-message small"><p className="dim">Pick a file</p></div>}

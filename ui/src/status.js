@@ -1,6 +1,7 @@
 // What the status bar shows about each open repository: RepoView publishes a
 // small summary whenever its snapshot changes; the status bar (in App) reads it.
 import { useSyncExternalStore } from 'react';
+import { whereAt } from './lib/format.js';
 
 let byRoot = {};
 const subs = new Set();
@@ -40,6 +41,7 @@ export function summarize(snap, busy) {
     head: snap.head || null,
     upstream: (cur && cur.upstream) || null,
     gone: !!(cur && cur.gone),
+    where: whereAt(snap),
     ahead: snap.ahead || 0,
     behind: snap.behind || 0,
     remotes: (snap.remotes || []).length,

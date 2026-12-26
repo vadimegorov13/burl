@@ -188,7 +188,7 @@ fn branches_merges_details_diffs_staging_stash() {
     let backups = t.0.join("backups");
     let r = write::discard(&root, &[json!({ "path": "name with spaces.txt", "status": "M" }), json!({ "path": "new dir/new file.txt", "status": "?" })], Some(&backups)).unwrap();
     assert_eq!(paths(&read::status_value(&root).unwrap()["unstaged"]), ["file.txt"]);
-    write::restore_backup(&root, &backups, r["backup"].as_str().unwrap()).unwrap();
+    write::restore_backup(&root, &backups, r["backup"].as_str().unwrap(), false).unwrap();
     assert_eq!(read_file(&root, "name with spaces.txt"), "y\n");
     assert_eq!(read_file(&root, "new dir/new file.txt"), "n\n");
     write::discard(&root, &[json!({ "path": "name with spaces.txt", "status": "M" }), json!({ "path": "new dir/new file.txt", "status": "?" })], None).unwrap();
@@ -274,10 +274,37 @@ fn merge_conflicts_reported_and_resolvable() {
     write_file(&root, "c.txt", "x\n");
     sh(&root, &["commit", "-q", "-am", "x"]);
     assert_eq!(write::merge(&root, "main", &json!({})).unwrap()["conflicts"], true);
-    write::resolve_conflict(&root, "c.txt", Some("theirs")).unwrap();
+    write::resolve_conflict(&root, "c.txt", Some("theirs"), false).unwrap();
     assert_eq!(read_file(&root, "c.txt"), "top\nours\ntheirs\nbottom\n");
     write::abort_operation(&root).unwrap();
     assert!(snap(&root)["state"].is_null());
+}
+
+#[test]
+fn a_file_with_conflict_markers_is_not_marked_resolved_by_mistake() {
+    let t = tmp();
+    let root = conflict_repo(&t.0);
+    let stopped = |file: &str| snap(&root)["status"]["conflicted"].as_array().unwrap().iter().any(|f| f["path"] == file);
+    assert_eq!(write::merge(&root, "other", &json!({})).unwrap()["conflicts"], true);
+    let e = write::resolve_conflict(&root, "c.txt", None, false).unwrap_err();
+    assert_eq!(e.code, "MARKERS_LEFT");
+    assert!(stopped("c.txt"), "nothing was staged");
+    // The person says so: staged as it is.
+    write::resolve_conflict(&root, "c.txt", None, true).unwrap();
+    assert!(!stopped("c.txt"));
+    write::abort_operation(&root).unwrap();
+    // Edited by hand: a row of = or < in the text isn't a marker.
+    assert_eq!(write::merge(&root, "other", &json!({})).unwrap()["conflicts"], true);
+    write_file(&root, "c.txt", "Title\n=======\n<<<<<<<<<< arrows\n");
+    write::resolve_conflict(&root, "c.txt", None, false).unwrap();
+    assert!(!stopped("c.txt"));
+    write::abort_operation(&root).unwrap();
+    // Windows line ends, and a binary file that happens to hold the same bytes.
+    assert_eq!(write::merge(&root, "other", &json!({})).unwrap()["conflicts"], true);
+    write_file(&root, "c.txt", "a\r\n>>>>>>>\r\n");
+    assert_eq!(write::resolve_conflict(&root, "c.txt", None, false).unwrap_err().code, "MARKERS_LEFT");
+    write_file(&root, "c.txt", "\0\n<<<<<<< x\n");
+    write::resolve_conflict(&root, "c.txt", None, false).unwrap();
 }
 
 #[test]
@@ -301,7 +328,7 @@ fn rebase_conflict_labels_and_delete_conflicts() {
     sh(&root, &["rm", "-q", "c.txt"]);
     sh(&root, &["commit", "-q", "-m", "delete c"]);
     assert_eq!(write::merge(&root, "main", &json!({})).unwrap()["conflicts"], true);
-    write::resolve_conflict(&root, "c.txt", Some("delete")).unwrap();
+    write::resolve_conflict(&root, "c.txt", Some("delete"), false).unwrap();
     assert_eq!(write::continue_operation(&root).unwrap()["conflicts"], false);
     assert!(!root.join("c.txt").exists());
 }
@@ -541,6 +568,16 @@ fn file_history_blame_reflog_search_tree() {
 
     let rl = read::reflog(&root, 10).unwrap();
     assert!(rl[0]["action"].as_str().unwrap().starts_with("commit"));
+    // A step's time is when it was taken, not the date of the commit it went to.
+    let head = sh(&root, &["rev-parse", "HEAD"]);
+    let old = Command::new("git").args(["commit-tree", "HEAD^{tree}", "-m", "from long ago"]).current_dir(&root).env("GIT_COMMITTER_DATE", "2001-01-01T00:00:00Z").output().unwrap();
+    let old = String::from_utf8_lossy(&old.stdout).trim().to_string();
+    sh(&root, &["reset", "-q", "--hard", &old]);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let step = read::reflog(&root, 1).unwrap();
+    assert_eq!((step[0]["hash"].as_str(), step[0]["subject"].as_str()), (Some(old.as_str()), Some("from long ago")));
+    assert!((now - step[0]["time"].as_i64().unwrap()).abs() < 120, "{step}");
+    sh(&root, &["reset", "-q", "--hard", &head]);
 
     let found = |text: &str, mode: &str| read::search_commits(&root, &json!({ "text": text, "mode": mode })).unwrap().as_array().unwrap().len();
     assert_eq!(found("RENAME", "message"), 1);
@@ -559,7 +596,7 @@ fn file_history_blame_reflog_search_tree() {
     let backups = t.0.join("bk");
     let r = write::restore_file(&root, "HEAD~1", "new.txt", Some(&backups)).unwrap();
     assert_eq!(read_file(&root, "new.txt"), "one\n");
-    write::restore_backup(&root, &backups, r["backup"].as_str().unwrap()).unwrap();
+    write::restore_backup(&root, &backups, r["backup"].as_str().unwrap(), false).unwrap();
     assert_eq!(read_file(&root, "new.txt"), "one\ntwo\n");
 }
 
@@ -754,7 +791,7 @@ fn push_branch_to_another_name_with_upstream_and_force() {
     sh(&root, &["commit", "-q", "--amend", "-m", "a, again"]);
     let e = write::push_branch(&root, "origin", "main", "trunk", &json!({}), None).unwrap_err();
     assert!(e.stderr.contains("rejected"), "{}", e.stderr);
-    write::push_branch(&root, "origin", "main", "trunk", &json!({ "force": true }), None).unwrap();
+    write::push_branch(&root, "origin", "main", "trunk", &json!({ "force": true, "expect": sh(&bare, &["rev-parse", "trunk"]) }), None).unwrap();
     assert_eq!(sh(&bare, &["rev-parse", "trunk"]), sh(&root, &["rev-parse", "main"]));
 
     // Someone pushed since our last fetch: the lease refuses the force push.
@@ -768,7 +805,12 @@ fn push_branch_to_another_name_with_upstream_and_force() {
     sh(&other, &["commit", "-q", "-m", "b"]);
     sh(&other, &["push", "-q", "origin", "trunk"]);
     sh(&root, &["commit", "-q", "--amend", "-m", "a, third time"]);
+    let seen = sh(&root, &["rev-parse", "origin/trunk"]);
     let e = write::push_branch(&root, "origin", "main", "trunk", &json!({ "force": true }), None).unwrap_err();
+    assert!(e.message.contains("which commit"), "a force push must name what it replaces: {}", e.message);
+    // Even after a background fetch has moved our copy of the remote branch.
+    write::fetch(&root, None, true).unwrap();
+    let e = write::push_branch(&root, "origin", "main", "trunk", &json!({ "force": true, "expect": seen }), None).unwrap_err();
     assert!(e.stderr.contains("stale info") || e.stderr.contains("rejected"), "{}", e.stderr);
     assert_eq!(sh(&bare, &["rev-parse", "trunk"]), sh(&other, &["rev-parse", "trunk"]), "their commit is still there");
 }
@@ -785,7 +827,10 @@ fn bisect_finds_the_first_bad_commit() {
         hashes.push(sh(&root, &["rev-parse", "HEAD"]));
     }
     write::bisect_start(&root, &hashes[7], &hashes[0]).unwrap();
-    assert_eq!(snap(&root)["bisect"]["active"], true);
+    let b = snap(&root)["bisect"].clone();
+    assert_eq!(b["active"], true);
+    assert_eq!(b["startedFrom"], "main");
+    assert_eq!((b["left"].as_i64(), b["steps"].as_i64()), (Some(3), Some(2)), "known from the repository itself, so it survives a restart");
     let mut out = String::new();
     for _ in 0..6 {
         let bad = read_file(&root, "v.txt").contains("broken");
@@ -942,4 +987,163 @@ fn git_output_records_what_an_action_ran() {
     let e = rec.finish("checkout", root.to_string_lossy().to_string(), false, log::now_ms(), 1, Some(err.message.clone())).expect("kept");
     assert!(!e.ok);
     assert!(e.commands.iter().any(|c| c.code != 0 && !c.output.is_empty()), "{:?}", e.commands);
+}
+
+#[test]
+fn a_force_push_says_whose_commits_it_would_remove() {
+    let t = tmp();
+    let bare = t.0.join("remote.git");
+    sh(&t.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    let root = make_repo(&t.0, "loss");
+    write_file(&root, "a.txt", "a\n");
+    sh(&root, &["add", "-A"]);
+    sh(&root, &["commit", "-q", "-m", "a"]);
+    assert_eq!(read::push_loss(&root, "main", None).unwrap_err().code, "NO_REMOTE");
+    write::add_remote(&root, "origin", bare.to_str().unwrap()).unwrap();
+    assert!(read::push_loss(&root, "main", None).unwrap()["hash"].is_null(), "not on the server yet");
+    write::push(&root, &json!({}), None).unwrap();
+    assert_eq!(read::push_loss(&root, "main", None).unwrap()["behind"], 0);
+
+    // Someone else pushes two commits, which we haven't fetched.
+    let other = t.0.join("other");
+    write::clone(bare.to_str().unwrap(), other.to_str().unwrap(), false, None).unwrap();
+    for (k, v) in [("user.name", "Omar"), ("user.email", "omar@example.com")] {
+        sh(&other, &["config", k, v]);
+    }
+    for f in ["b.txt", "c.txt"] {
+        write_file(&other, f, "x\n");
+        sh(&other, &["add", "-A"]);
+        sh(&other, &["commit", "-q", "-m", f]);
+    }
+    sh(&other, &["push", "-q"]);
+    write_file(&root, "mine.txt", "m\n");
+    sh(&root, &["add", "-A"]);
+    sh(&root, &["commit", "-q", "-m", "mine"]);
+    assert_eq!(read::push_loss(&root, "main", None).unwrap()["total"], 0, "old information");
+    let l = write::check_force_push(&root, "main", None, None).unwrap();
+    assert_eq!((l["target"].as_str(), l["total"].as_i64()), (Some("origin/main"), Some(2)));
+    assert_eq!(l["authors"], json!([{ "name": "Omar", "yours": false, "count": 2 }]));
+    assert_eq!(l["commits"][0]["subject"], "c.txt");
+    assert_eq!(l["hash"].as_str().unwrap(), sh(&other, &["rev-parse", "HEAD"]));
+
+    // Rebased onto theirs and pushed; then only the wording of our commit changes: nothing is lost.
+    write::rebase(&root, "origin/main", None).unwrap();
+    write::push(&root, &json!({}), None).unwrap();
+    sh(&root, &["commit", "-q", "--amend", "-m", "mine, better words"]);
+    let l = write::check_force_push(&root, "main", None, None).unwrap();
+    assert_eq!((l["behind"].as_i64(), l["total"].as_i64()), (Some(1), Some(0)));
+    // The change itself redone: the old version is ours.
+    write_file(&root, "mine.txt", "m, again\n");
+    sh(&root, &["commit", "-q", "-a", "--amend", "--no-edit"]);
+    let l = read::push_loss(&root, "main", Some("origin/main")).unwrap();
+    assert_eq!(l["authors"][0]["yours"], true);
+    assert_eq!(l["total"], 1);
+
+    // The server can't be reached: an error, not an answer.
+    write::set_remote_url(&root, "origin", t.0.join("gone.git").to_str().unwrap()).unwrap();
+    assert!(write::check_force_push(&root, "main", None, None).is_err());
+}
+
+#[test]
+fn a_hard_reset_can_be_taken_back_with_the_uncommitted_changes() {
+    let t = tmp();
+    let root = make_repo(&t.0, "hard");
+    let backups = t.0.join("backups");
+    for (f, m) in [("a.txt", "one"), ("b.txt", "two")] {
+        write_file(&root, f, m);
+        sh(&root, &["add", "-A"]);
+        sh(&root, &["commit", "-q", "-m", m]);
+    }
+    let (first, tip) = (sh(&root, &["rev-parse", "HEAD~1"]), sh(&root, &["rev-parse", "HEAD"]));
+    write_file(&root, "a.txt", "edited");
+    sh(&root, &["mv", "b.txt", "moved.txt"]);
+    write_file(&root, "new.txt", "staged");
+    sh(&root, &["add", "new.txt"]);
+    write_file(&root, "loose.txt", "untracked");
+    let p = write::reset_preview(&root).unwrap();
+    assert_eq!(p, json!({ "files": 4, "tooBig": [] }));
+
+    let r = write::reset_hard(&root, &first, &[], &backups).unwrap();
+    assert_eq!(read_file(&root, "a.txt"), "one");
+    assert!(!root.join("new.txt").exists() && !root.join("moved.txt").exists());
+    assert_eq!(read_file(&root, "loose.txt"), "untracked", "a reset leaves untracked files alone");
+    let id = r["backup"].as_str().unwrap();
+
+    // Worked on since: refused, and nothing moves.
+    write_file(&root, "a.txt", "newer work");
+    let e = write::undo_reset_hard(&root, &tip, &backups, Some(id)).unwrap_err();
+    assert_eq!(e.code, "CHANGED_SINCE");
+    assert_eq!((read_file(&root, "a.txt").as_str(), sh(&root, &["rev-parse", "HEAD"])), ("newer work", first.clone()));
+    write_file(&root, "a.txt", "one");
+
+    write::undo_reset_hard(&root, &tip, &backups, Some(id)).unwrap();
+    assert_eq!(sh(&root, &["rev-parse", "HEAD"]), tip);
+    assert_eq!((read_file(&root, "a.txt"), read_file(&root, "moved.txt"), read_file(&root, "new.txt")), ("edited".into(), "two".into(), "staged".into()));
+    assert!(!root.join("b.txt").exists());
+
+    // No changes: nothing to put aside.
+    sh(&root, &["stash", "-u", "-q"]);
+    assert!(write::reset_hard(&root, &first, &[], &backups).unwrap()["backup"].is_null());
+
+    // No room for the copy: nothing is reset.
+    write_file(&root, "a.txt", "precious");
+    write_file(&t.0, "blocked", "a file where the folder should be");
+    assert!(write::reset_hard(&root, &tip, &[], &t.0.join("blocked")).is_err());
+    assert_eq!(read_file(&root, "a.txt"), "precious");
+}
+
+#[test]
+fn a_discarded_hunk_goes_back_the_way_it_came_out() {
+    let t = tmp();
+    let root = make_repo(&t.0, "hunk");
+    write_file(&root, "a.txt", "1\n2\n3\n");
+    sh(&root, &["add", "-A"]);
+    sh(&root, &["commit", "-q", "-m", "a"]);
+    write_file(&root, "a.txt", "1\ntwo\n3\n");
+    let patch = sh(&root, &["diff"]) + "\n";
+    write::apply_patch(&root, &patch, false, true).unwrap();
+    assert_eq!(read_file(&root, "a.txt"), "1\n2\n3\n");
+    write::apply_patch(&root, &patch, false, false).unwrap();
+    assert_eq!(read_file(&root, "a.txt"), "1\ntwo\n3\n");
+    // the file moved on: refused, untouched
+    write::apply_patch(&root, &patch, false, true).unwrap();
+    write_file(&root, "a.txt", "something else\n");
+    assert!(write::apply_patch(&root, &patch, false, false).is_err());
+    assert_eq!(read_file(&root, "a.txt"), "something else\n");
+}
+
+#[test]
+fn counts_resolved_files_and_commits_only_on_one_branch() {
+    let t = tmp();
+    let root = make_repo(&t.0, "counts");
+    for f in ["a.txt", "b.txt"] {
+        write_file(&root, f, "base\n");
+    }
+    sh(&root, &["add", "-A"]);
+    sh(&root, &["commit", "-q", "-m", "base"]);
+    sh(&root, &["checkout", "-q", "-b", "topic"]);
+    for m in ["t1", "t2"] {
+        for f in ["a.txt", "b.txt"] {
+            write_file(&root, f, &format!("{m}\n"));
+        }
+        sh(&root, &["commit", "-q", "-a", "-m", m]);
+    }
+    sh(&root, &["checkout", "-q", "main"]);
+    assert_eq!(read::only_on(&root, "topic", None).unwrap(), 2);
+    sh(&root, &["update-ref", "refs/remotes/origin/topic", "topic~1"]);
+    assert_eq!(read::only_on(&root, "topic", None).unwrap(), 1);
+    assert_eq!(read::only_on(&root, "topic", Some("origin/topic")).unwrap(), 2, "both copies go");
+    for f in ["a.txt", "b.txt"] {
+        write_file(&root, f, "main\n");
+    }
+    sh(&root, &["commit", "-q", "-a", "-m", "m"]);
+    assert_eq!(snap(&root)["resolved"], 0);
+    write::merge(&root, "topic", &json!({})).unwrap();
+    assert_eq!(snap(&root)["resolved"], 0);
+    write::resolve_conflict(&root, "a.txt", Some("ours"), false).unwrap();
+    assert_eq!(snap(&root)["resolved"], 1);
+    write::resolve_conflict(&root, "b.txt", Some("theirs"), false).unwrap();
+    assert_eq!(snap(&root)["resolved"], 2);
+    write::abort_operation(&root).unwrap();
+    assert_eq!(snap(&root)["resolved"], 0);
 }

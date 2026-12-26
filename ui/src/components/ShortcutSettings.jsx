@@ -15,6 +15,8 @@ const FIXED = () => [
   [isMac ? '⌘[ · ⌘]' : '⌥← · ⌥→', 'Back · forward'],
   ['↑ ↓', 'Move through commits'],
   ['⌘-click · ⇧-click · ⇧↑↓', 'Select several commits (add · range · extend)'],
+  ['⌘-click · ⇧-click · ⇧↑↓', 'Select several changed files'],
+  ['Space', 'Stage or unstage the selected files'],
   ['Esc', 'Close a diff or a dialog; clear a multi-commit selection'],
   ['⌘↩', 'Commit, from the message box'],
   ['⌘↑ · ⌘↓', 'Interactive rebase: move a commit'],
@@ -201,7 +203,7 @@ export default function ShortcutSettings() {
       <p className="sc-intro">Click a shortcut, then press the new keys. The menus, the command palette and the hints follow.</p>
       <div className="sc-search">
         <Icon name="search" size={13} />
-        <input value={query} placeholder="Search by name or keys" spellCheck={false} onChange={(e) => setQuery(e.target.value)} />
+        <input value={query} placeholder="Search by name or keys" aria-label="Search shortcuts" spellCheck={false} onChange={(e) => setQuery(e.target.value)} />
         {query && (
           <button className="icon-btn" title="Clear" onClick={() => setQuery('')}>
             <Icon name="x" size={12} />

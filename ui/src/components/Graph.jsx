@@ -1,25 +1,26 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { WIP_HASH } from '../lib/graphLayout.js';
-import { laneGeometry, autoGraphWidth, timeGaps, gapLabel } from '../lib/graphGeometry.js';
-import { laneColor, hexToRgba, initials, relativeTime, formatDate, shortHash } from '../lib/format.js';
+import { laneGeometry, autoGraphWidth, fitColumns, timeGaps, gapLabel, MSG_ROOM, REFS_FOLD } from '../lib/graphGeometry.js';
+import { laneColor, colorFor, hexToRgba, initials, relativeTime, shortTime, formatDate, shortHash } from '../lib/format.js';
 import { commitMatches, refKind } from '../lib/refs.js';
-import { bus } from '../api.js';
+import { app, bus } from '../api.js';
 import { ui } from '../ui.js';
-import { Icon } from './common.jsx';
+import { Icon, MidName } from './common.jsx';
 import { refKeys } from './Sidebar.jsx';
 import { avatarImage, useAvatarVersion } from '../avatars.js';
 import { COLUMN_DEFS, DEFAULT_COLUMNS, resolveColumns } from '../lib/columns.js';
 import { currentTheme, isLightColor, onThemeChange, themeVersion } from '../theme.js';
 import { Popover } from './Dropdown.jsx';
-import { isMod, keys } from '../platform.js';
+import KeyList from './KeyList.jsx';
+import { moveTo } from '../lib/listKeys.js';
+import { inBrackets, isMod, keys, revealLabel } from '../platform.js';
 
 const ROW_H = 32;
 const NODE_R = 10.5;
 const GEAR_W = 30;
-const MSG_MIN = 160;
+const SEARCH_ROOM = 320; // a message column narrower than this has the search as an icon
 const OVERSCAN = 12;
 const CORNER = 8;
-const REFS_FOLD = 92; // a Branch / Tag column narrower than this shows one tile a row
 
 function strokePath(ctx, color, dashed, build) {
   ctx.strokeStyle = color;
@@ -120,7 +121,7 @@ function drawGraph(canvas, rows, first, last, width, opts) {
   ctx.setLineDash([]);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = '700 8.5px -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif';
+  ctx.font = '700 7.5px -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif';
   for (let i = first; i < last; i++) {
     const r = rows[i];
     const ym = (i - first) * ROW_H + ROW_H / 2;
@@ -153,6 +154,7 @@ function drawGraph(canvas, rows, first, last, width, opts) {
       ctx.arc(cx, ym, 5, 0, Math.PI * 2);
       ctx.fill();
     } else {
+      // a ring in the lane's colour says which branch; inside it, who
       ctx.fillStyle = color;
       ctx.beginPath();
       ctx.arc(cx, ym, NODE_R, 0, Math.PI * 2);
@@ -170,7 +172,16 @@ function drawGraph(canvas, rows, first, last, width, opts) {
         ctx.drawImage(img, cx - ir, ym - ir, ir * 2, ir * 2);
         ctx.restore();
       } else {
-        ctx.fillStyle = isLightColor(color) ? 'rgba(12, 14, 18, 0.88)' : '#ffffff';
+        const person = colorFor(r.commit.email || r.commit.author);
+        ctx.fillStyle = BG;
+        ctx.beginPath();
+        ctx.arc(cx, ym, NODE_R - 1.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = person;
+        ctx.beginPath();
+        ctx.arc(cx, ym, NODE_R - 2.25, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = isLightColor(person) ? 'rgba(12, 14, 18, 0.88)' : '#ffffff';
         ctx.fillText(initials(r.commit.author), cx, ym + 0.5);
       }
     }
@@ -235,7 +246,9 @@ function RefPills({ pills, color, actions, folded }) {
       {p.kind === 'local' && <Icon name="laptop" size={11} />}
       {(p.kind === 'remote' || (p.kind === 'local' && p.remotes.length > 0)) && <Icon name="cloud" size={11} />}
       {p.kind === 'tag' && <Icon name="tag" size={11} />}
-      <span className="ref-name">{p.name}</span>
+      <span className="ref-name">
+        <MidName text={p.name} />
+      </span>
     </span>
   );
   return (
@@ -336,14 +349,14 @@ function WipSummary({ snap }) {
 function ColumnsMenu({ cols, settings, updateSettings }) {
   const toggle = (id) => updateSettings({ columns: { ...cols, [id]: { ...cols[id], show: !cols[id].show } } });
   const row = (checked, label, onClick, hint) => (
-    <div className="mn-item" onClick={onClick}>
+    <div className="mn-item" role="menuitemcheckbox" aria-checked={!!checked} data-key={label} onClick={onClick}>
       <span className="mn-check">{checked && <Icon name="check" size={12} strokeWidth={2.6} />}</span>
       <span className="mn-label">{label}</span>
       {hint && <span className="mn-hint">{hint}</span>}
     </div>
   );
   return (
-    <div className="mn">
+    <KeyList className="mn" role="menu" label="Columns" autoFocus>
       <div className="mn-header">Columns</div>
       {COLUMN_DEFS.filter((d) => !d.flex).map((d) => (
         <React.Fragment key={d.id}>{row(cols[d.id].show, d.label, () => toggle(d.id))}</React.Fragment>
@@ -354,18 +367,40 @@ function ColumnsMenu({ cols, settings, updateSettings }) {
       {row(settings.dateFormat !== 'absolute', 'Relative', () => updateSettings({ dateFormat: 'relative' }), '3 days ago')}
       {row(settings.dateFormat === 'absolute', 'Absolute', () => updateSettings({ dateFormat: 'absolute' }), 'Nov 9, 11:08 AM')}
       <div className="mn-sep" />
-      <div className="mn-item" onClick={() => updateSettings({ columns: { ...cols, ...Object.fromEntries(Object.keys(DEFAULT_COLUMNS).map((id) => [id, { ...cols[id], width: DEFAULT_COLUMNS[id].width }])) } })}>
+      <div className="mn-item" role="menuitemcheckbox" aria-checked={false} data-key="reset" onClick={() => updateSettings({ columns: { ...cols, ...Object.fromEntries(Object.keys(DEFAULT_COLUMNS).map((id) => [id, { ...cols[id], width: DEFAULT_COLUMNS[id].width }])) } })}>
         <span className="mn-check" />
         <span className="mn-label">Reset column widths</span>
       </div>
-    </div>
+    </KeyList>
   );
+}
+
+// The tint on a commit that just arrived. A row scrolled back into view is drawn
+// again, so the tint starts from as far along as it already is.
+const MARKS = { good: { icon: 'check', label: 'Works', title: 'Marked good' }, bad: { icon: 'x', label: 'Broken', title: 'Marked bad' }, first: { icon: 'x', label: 'First bad commit', title: 'The commit that broke it' }, skip: { icon: 'minus', label: 'Skipped', title: 'Skipped: it couldn’t be tested' } };
+
+/** What you said about a commit while bisecting: an icon and a word, not only a colour. */
+function BisectMark({ kind }) {
+  const m = MARKS[kind];
+  return (
+    <span className={`g-mark ${kind === 'first' ? 'bad' : kind}`} title={m.title}>
+      <Icon name={m.icon} size={11} strokeWidth={2.4} />
+      {m.label}
+    </span>
+  );
+}
+
+function FreshTint({ at }) {
+  const [delay] = useState(() => at - Date.now());
+  return <span className="g-fresh" style={{ animationDelay: `${delay}ms` }} />;
 }
 
 // Where each repository's graph was scrolled to, so coming back to its tab finds it there.
 const scrollMemory = new Map();
 
-export default function Graph({ scrollKey, snap, layout, refMap, selection, onSelectCommit, onSelectCommits, onSelectWip, actions, scrollTarget, onLoadMore, hidden, settings, updateSettings }) {
+const rowId = (hash) => `commit-${hash}`;
+
+export default function Graph({ scrollKey, onOpenDetails, snap, layout, refMap, selection, onSelectCommit, onSelectCommits, onSelectWip, actions, scrollTarget, onLoadMore, hidden, fresh, settings, updateSettings }) {
   const scrollRef = useRef(null);
   const canvasRef = useRef(null);
   const searchRef = useRef(null);
@@ -388,27 +423,34 @@ export default function Graph({ scrollKey, snap, layout, refMap, selection, onSe
   const autoGraphW = autoGraphWidth(lanes);
 
   const savedCols = useMemo(() => resolveColumns(settings.columns), [settings.columns]);
-  const cols = dragCols || savedCols;
-  const W = {
+  const cols = dragCols ? dragCols.cols : savedCols;
+  const [viewW, setViewW] = useState(0);
+  const want = {
     refs: cols.refs.show ? cols.refs.width : 0,
     graph: cols.graph.show ? (cols.graph.width == null ? autoGraphW : cols.graph.width) : 0,
     author: cols.author.show ? cols.author.width : 0,
     date: cols.date.show ? cols.date.width : 0,
     sha: cols.sha.show ? cols.sha.width : 0,
   };
+  // What's drawn: in a narrow window the columns give way to the message. While
+  // a border is dragged the others hold still at the widths they had.
+  const W = dragCols ? dragCols.drawn : fitColumns(want, viewW ? viewW - Math.max(GEAR_W, sbw) : 0, lanes);
   const geo = useMemo(() => laneGeometry(W.graph, lanes), [W.graph, lanes]);
   const refsFolded = W.refs > 0 && W.refs < REFS_FOLD;
   const gaps = useMemo(() => timeGaps(rows), [rows]);
   const showDesc = settings.showDescription !== false;
   const absoluteDates = settings.dateFormat === 'absolute';
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = scrollRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver(() => {
+    if (!el) return undefined;
+    const read = () => {
       setViewH(el.clientHeight || 800);
+      setViewW(el.offsetWidth);
       setSbw(el.offsetWidth - el.clientWidth);
-    });
+    };
+    read(); // before the first drawing, so the columns don't start too wide
+    const ro = new ResizeObserver(read);
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
@@ -419,15 +461,16 @@ export default function Graph({ scrollKey, snap, layout, refMap, selection, onSe
     const def = COLUMN_DEFS.find((d) => d.id === id);
     const startX = e.clientX;
     const startW = W[id];
-    // never squeeze the commit message below MSG_MIN
+    // never squeeze the commit message below MSG_ROOM
     const msgEl = e.currentTarget.closest('.g-header').querySelector('.g-msg-title');
-    const maxW = startW + Math.max(0, (msgEl ? msgEl.offsetWidth : 0) - MSG_MIN);
+    const maxW = startW + Math.max(0, (msgEl ? msgEl.offsetWidth : 0) - MSG_ROOM);
+    const drawn = { ...W };
     let live = { ...cols };
     const move = (ev) => {
       const dx = ev.clientX - startX;
       const w = Math.max(def.min, Math.min(maxW, Math.round(side === 'left' ? startW + dx : startW - dx)));
       live = { ...live, [id]: { ...live[id], width: w } };
-      setDragCols(live);
+      setDragCols({ cols: live, drawn: { ...drawn, [id]: w } });
     };
     const up = () => {
       window.removeEventListener('mousemove', move);
@@ -475,6 +518,14 @@ export default function Graph({ scrollKey, snap, layout, refMap, selection, onSe
     return set;
   }, [selKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const multi = selection?.type === 'commits' ? selectedSet : null;
+  const marks = useMemo(() => {
+    const b = snap.bisect;
+    if (!b) return null;
+    const m = new Map([...b.skipped.map((h) => [h, 'skip']), ...b.good.map((h) => [h, 'good'])]);
+    if (b.bad) m.set(b.bad, 'bad');
+    if (b.firstBad) m.set(b.firstBad, 'first');
+    return m;
+  }, [snap.bisect]);
   const selectedHash =
     selection?.type === 'commit' ? selection.hash
     : selection?.type === 'wip' ? WIP_HASH
@@ -506,7 +557,7 @@ export default function Graph({ scrollKey, snap, layout, refMap, selection, onSe
     clearTimeout(popTimer.current);
     if (!pills || document.body.classList.contains('drag-active')) return leaveRefPop();
     // one ref that shows whole needs no pop-up
-    const name = cell.querySelector('.ref-name');
+    const name = cell.querySelector('.mid-head') || cell.querySelector('.ref-name');
     if (pills.length < 2 && name && name.scrollWidth <= name.clientWidth) return leaveRefPop();
     const open = () => setRefPop({ hash: r.hash, rect: cell.getBoundingClientRect(), color });
     if (popOpen.current) open();
@@ -594,11 +645,22 @@ export default function Graph({ scrollKey, snap, layout, refMap, selection, onSe
   };
 
   const onKeyDown = (e) => {
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    if (e.metaKey || e.ctrlKey || e.altKey || e.target !== scrollRef.current) return;
+    const cur = (selectedHash ? layout.index.get(selectedHash) : -1) ?? -1;
+    const row = rows[cur];
+    if (row && (e.key === 'Enter' || e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey))) {
+      e.preventDefault();
+      scrollRef.current.dataset.keys = '';
+      if (e.key === 'Enter') return onOpenDetails();
+      ensureVisible(cur);
+      const r = scrollRef.current.querySelector(`#${CSS.escape(rowId(row.hash))}`)?.getBoundingClientRect();
+      if (r) scrollRef.current.querySelector(`#${CSS.escape(rowId(row.hash))}`).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + W.refs + W.graph + 20, clientY: r.bottom - 6, button: 2 }));
+      return;
+    }
+    const next = moveTo(e.key, cur, rows.length, { page: Math.max(1, Math.floor(viewH / ROW_H) - 1) });
+    if (next == null || !rows[next]) return;
     e.preventDefault();
-    const cur = selectedHash ? layout.index.get(selectedHash) : -1;
-    const next = Math.max(0, Math.min(rows.length - 1, (cur ?? -1) + (e.key === 'ArrowDown' ? 1 : -1)));
-    if (!rows[next]) return;
+    scrollRef.current.dataset.keys = '';
     if (e.shiftKey && !rows[next].isWip && anchorHash) {
       const range = rangeTo(next);
       if (range) pickMany(range, rows[next].hash, anchorHash);
@@ -623,6 +685,9 @@ export default function Graph({ scrollKey, snap, layout, refMap, selection, onSe
     ensureVisible(i, true);
   };
 
+  // from Settings, which leaves the columns to this menu
+  useEffect(() => bus.on('graph-columns', () => gearRef.current && setGearAnchor(gearRef.current.getBoundingClientRect())), []);
+
   useEffect(
     () =>
       bus.on('focus-search', () => {
@@ -633,6 +698,7 @@ export default function Graph({ scrollKey, snap, layout, refMap, selection, onSe
   );
 
   const rowPad = Math.max(0, GEAR_W - sbw);
+  const msgW = Math.max(0, viewW - Math.max(GEAR_W, sbw) - W.refs - W.graph - W.author - W.date - W.sha);
   const visible = [];
   for (let i = first; i < last; i++) {
     const r = rows[i];
@@ -643,6 +709,10 @@ export default function Graph({ scrollKey, snap, layout, refMap, selection, onSe
     visible.push(
       <div
         key={r.hash}
+        id={rowId(r.hash)}
+        role="option"
+        aria-selected={isSel}
+        aria-label={c ? [c.subject, c.author, relativeTime(c.time), ...(refMap.get(r.hash) || []).map((p) => p.name)].join(', ') : 'Uncommitted changes'}
         className={`g-row${isSel ? ' selected' : ''}${dim ? ' dim' : ''}${r.isWip ? ' wip' : ''}${r.hash === snap.head ? ' is-head' : ''}`}
         style={{ top: i * ROW_H, height: ROW_H, paddingRight: rowPad, '--lane': color, '--lane-bg': hexToRgba(color, 0.16) }}
         data-drop={r.isWip ? undefined : `commit:${r.hash}`}
@@ -665,6 +735,7 @@ export default function Graph({ scrollKey, snap, layout, refMap, selection, onSe
           else if (c) actions.commitMenu(c);
         }}
       >
+        {fresh && fresh.has(r.hash) && <FreshTint at={fresh.get(r.hash)} />}
         {W.refs > 0 && (
           <div
             className={`g-refs${refsFolded ? ' folded' : ''}${refPop?.hash === r.hash ? ' popped' : ''}`}
@@ -681,6 +752,7 @@ export default function Graph({ scrollKey, snap, layout, refMap, selection, onSe
             <WipSummary snap={snap} />
           ) : (
             <>
+              {marks && marks.has(r.hash) && <BisectMark kind={marks.get(r.hash)} />}
               <span className="g-subject">{c.subject}</span>
               {showDesc && c.body && <span className="g-desc">{c.body}</span>}
             </>
@@ -692,8 +764,8 @@ export default function Graph({ scrollKey, snap, layout, refMap, selection, onSe
           </div>
         )}
         {W.date > 0 && (
-          <div className="g-date" style={{ width: W.date }} title={c ? formatDate(c.time) : ''}>
-            {c ? (absoluteDates ? formatDate(c.time) : relativeTime(c.time)) : ''}
+          <div className={`g-date${W.shortDate ? ' short' : ''}`} style={{ width: W.date }} title={c ? formatDate(c.time) : ''}>
+            {c ? (W.shortDate ? shortTime(c.time, absoluteDates) : absoluteDates ? formatDate(c.time) : relativeTime(c.time)) : ''}
           </div>
         )}
         {W.sha > 0 && (
@@ -706,7 +778,7 @@ export default function Graph({ scrollKey, snap, layout, refMap, selection, onSe
     if (gaps.has(i)) {
       visible.push(
         <div key={`gap:${r.hash}`} className="g-gap" style={{ top: i * ROW_H }}>
-          <span style={{ right: rowPad + 10 }}>{gapLabel(gaps.get(i))}</span>
+          <span style={{ left: W.refs + W.graph + msgW / 2 }}>{gapLabel(gaps.get(i))}</span>
         </div>,
       );
     }
@@ -728,15 +800,16 @@ export default function Graph({ scrollKey, snap, layout, refMap, selection, onSe
 
   return (
     <div className="graph" style={hidden ? { visibility: 'hidden' } : undefined}>
-      <div className="g-header" style={{ paddingRight: GEAR_W }}>
+      <div className={`g-header${msgW < SEARCH_ROOM ? ' tight' : ''}`} style={{ paddingRight: GEAR_W, '--after-message': `${GEAR_W + W.author + W.date + W.sha + 2}px` }}>
         {W.refs > 0 && headCell('refs', 'Branch / Tag', 'left')}
         {W.graph > 0 && headCell('graph', 'Graph', 'left')}
         <div className="g-col-title g-msg-title">
           <span className="g-col-label">Commit message</span>
-          <div className={`g-search${query ? ' has-q' : ''}`}>
+          <div className={`g-search${query ? ' has-q' : ''}`} title={query ? undefined : `Search the commits${inBrackets('⌘F')}`} onMouseDown={(e) => e.target.tagName !== 'INPUT' && !e.target.closest('button') && (e.preventDefault(), searchRef.current?.focus())}>
             <Icon name="search" size={12} />
             <input
               ref={searchRef}
+              aria-label="Search the commits"
               value={query}
               placeholder={`Search${keys('⌘F') ? `  ${keys('⌘F')}` : ''}`}
               spellCheck={false}
@@ -747,7 +820,8 @@ export default function Graph({ scrollKey, snap, layout, refMap, selection, onSe
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();
-                  jump(e.shiftKey ? -1 : 1);
+                  if (matches && !matches.length) actions.searchHistory(query);
+                  else jump(e.shiftKey ? -1 : 1);
                 }
                 if (e.key === 'Escape') {
                   setQuery('');
@@ -755,7 +829,7 @@ export default function Graph({ scrollKey, snap, layout, refMap, selection, onSe
                 }
               }}
             />
-            {matches && <span className="g-search-count">{matches.length ? `${matchPos >= 0 ? matchPos + 1 : 0}/${matches.length}` : 'none'}</span>}
+            {matches && <span className="g-search-count">{matches.length ? `${Math.max(0, matchPos) + 1} of ${matches.length}` : 'none'}</span>}
             {matches && matches.length > 0 && (
               <>
                 <button className="icon-btn" onClick={() => jump(-1)} title={`Previous (${keys('⇧↩')})`}>
@@ -785,12 +859,31 @@ export default function Graph({ scrollKey, snap, layout, refMap, selection, onSe
           </Popover>
         )}
       </div>
-      <div className="g-scroll" ref={scrollRef} onScroll={onScroll} tabIndex={0} onKeyDown={onKeyDown}>
+      {matches && (
+        <div className="g-found" role="status">
+          <span>
+            {matches.length ? `${matches.length.toLocaleString()} found` : 'Nothing found'} in {snap.commits.length.toLocaleString()} {snap.commits.length >= snap.limit ? 'loaded commits' : 'commits'}.
+          </span>
+          <button className="link-btn inline" onClick={() => actions.searchHistory(query)}>
+            Search all history{matches.length ? '' : ` ${keys('↩')}`}
+          </button>
+        </div>
+      )}
+      <div className="g-scroll" ref={scrollRef} onScroll={onScroll} tabIndex={0} onKeyDown={onKeyDown} onMouseDown={() => delete scrollRef.current.dataset.keys} onFocus={(e) => e.target === scrollRef.current && scrollRef.current.matches(':focus-visible') && (scrollRef.current.dataset.keys = '')} role="listbox" aria-label="Commits" aria-multiselectable="true" data-list="" aria-activedescendant={selectedHash ? rowId(selectedHash) : undefined}>
         {rows.length === 0 ? (
           <div className="center-message small">
             <Icon name="commit" size={26} />
             <h2>No commits yet</h2>
-            <p>Stage some files on the right and make your first commit.</p>
+            {snap.status.unstaged.length + snap.status.staged.length ? (
+              <p>Stage some files on the right and make your first commit.</p>
+            ) : (
+              <>
+                <p>Add a file to this folder to begin.</p>
+                <button className="btn" onClick={() => app.reveal(snap.root)}>
+                  {revealLabel()}
+                </button>
+              </>
+            )}
           </div>
         ) : (
           <div className="g-inner" style={{ height: rows.length * ROW_H }}>

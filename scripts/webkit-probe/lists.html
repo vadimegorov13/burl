@@ -1,0 +1,53 @@
+<!doctype html>
+<!-- Repositories and Radar with the real rules, for lists.test.jsx.
+     `make probe` bundles it into dist/probe/ and runs it at three widths. -->
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="../../ui/styles.css" />
+    <style>
+      html,
+      body,
+      #root,
+      .app {
+        width: 100vw;
+        height: 100vh;
+        margin: 0;
+      }
+    </style>
+    <script>
+      // The Rust side isn't here: summaries are made up, and what's opened is written down.
+      window.opened = [];
+      const none = () => Promise.resolve({ ok: true, data: null });
+      const counts = (o) => ({ modified: 0, added: 0, deleted: 0, conflicted: 0, ...o });
+      const summary = (path) => {
+        const name = path.split('/').pop();
+        const long = name.startsWith('a-very');
+        return {
+          path,
+          name,
+          branch: long ? 'feature/a-branch-with-a-rather-long-name' : 'main',
+          ahead: long ? 12 : 0,
+          behind: long ? 34 : 0,
+          counts: counts(long ? { modified: 120, added: 45, deleted: 7, conflicted: 3 } : {}),
+          owner: long ? 'an-organisation-with-a-long-name' : null,
+          slug: 'org/web',
+          remote: 'https://github.com/org/web.git',
+        };
+      };
+      window.burl = {
+        git: (op, ...a) => (op === 'summaries' ? Promise.resolve({ ok: true, data: a[0].map(summary) }) : none()),
+        app: (op, ...a) => (window.opened.push([op, ...a]), none()),
+        on: () => () => {},
+        askpassReply: () => {},
+        term: { create: none, kill: none, titles: none, write: () => {}, resize: () => {} },
+      };
+      // A hidden page gets no animation frames.
+      window.requestAnimationFrame = (f) => setTimeout(f, 16);
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script src="../../dist/probe/lists.bundle.js"></script>
+  </body>
+</html>

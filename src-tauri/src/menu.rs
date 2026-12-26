@@ -182,13 +182,22 @@ fn build_items<R: Runtime>(app: &AppHandle<R>, it: &mut Items<'_, R>) -> tauri::
         .separator()
         .item(&it.item("stage-all", "Stage All Changes", Some("CmdOrCtrl+Shift+A"))?)
         .item(&it.item("commit", "Commit", Some("CmdOrCtrl+Enter"))?)
+        .item(&it.item("commit-push", "Commit and Push", Some("CmdOrCtrl+Shift+Enter"))?)
         .separator()
         .item(&it.item("worktree-add", "New Worktree…", None)?)
         .item(&it.item("submodule-update", "Update Submodules", None)?)
         .item(&it.item("lfs-pull", "Pull LFS Files", None)?)
         .build()?;
     it.menu = "Go";
-    let mut go = SubmenuBuilder::new(app, "Go").item(&it.item("tab-next", "Next Tab", Some("Ctrl+Tab"))?).item(&it.item("tab-prev", "Previous Tab", Some("Ctrl+Shift+Tab"))?).separator();
+    // Ctrl+Alt+arrows switch workspaces on Linux and turn the screen on some PCs.
+    let to_file = if mac { "Cmd+Alt" } else { "Alt+Shift" };
+    let mut go = SubmenuBuilder::new(app, "Go")
+        .item(&it.item("next-change", "Next Change", Some("Alt+Down"))?)
+        .item(&it.item("prev-change", "Previous Change", Some("Alt+Up"))?)
+        .item(&it.item("next-file", "Next File", Some(&format!("{to_file}+Down")))?)
+        .item(&it.item("prev-file", "Previous File", Some(&format!("{to_file}+Up")))?)
+        .separator()
+        .item(&it.item("tab-next", "Next Tab", Some("Ctrl+Tab"))?).item(&it.item("tab-prev", "Previous Tab", Some("Ctrl+Shift+Tab"))?).separator();
     for i in 1..=9 {
         go = go.item(&it.item(&format!("tab-{i}"), &format!("Tab {i}"), Some(&format!("CmdOrCtrl+{i}")))?);
     }

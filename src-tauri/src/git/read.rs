@@ -224,6 +224,86 @@ pub fn relation(root: &Path, a: &str, b: &str) -> R<Value> {
     Ok(json!({ "ahead": ahead, "behind": behind }))
 }
 
+/// Where a push of the local branch goes: (remote, branch there, its tracking ref when we have one).
+/// `upstream` ("origin/main") says it outright; otherwise git's own push settings decide.
+pub fn push_target(root: &Path, local: &str, upstream: Option<&str>) -> R<(String, String, Option<String>)> {
+    let list = remotes(root)?;
+    let short = match upstream {
+        Some(u) => Some(u.to_string()),
+        None => {
+            let s = out(root, &["for-each-ref", "--format=%(push)%00%(upstream)", &format!("refs/heads/{local}")])?;
+            s.trim_end().split('\0').find_map(|r| r.strip_prefix("refs/remotes/").map(String::from))
+        }
+    };
+    let split = short.as_deref().and_then(|s| {
+        // a remote's name may have a slash in it: the longest that fits
+        list.iter().filter(|r| s.strip_prefix(r.as_str()).is_some_and(|x| x.starts_with('/'))).max_by_key(|r| r.len()).map(|r| (r.clone(), s[r.len() + 1..].to_string()))
+    });
+    let (remote, branch) = match split {
+        Some(x) => x,
+        None => {
+            let r = if list.iter().any(|r| r == "origin") { Some("origin".to_string()) } else { list.first().cloned() };
+            (r.ok_or_else(|| GitError::msg("This repository has no remote. Add one first (Remote > +).").with_code("NO_REMOTE"))?, local.to_string())
+        }
+    };
+    let tracking = format!("refs/remotes/{remote}/{branch}");
+    let known = out_ok(root, &["rev-parse", "--verify", "-q", &tracking], &[0, 1])?.code == 0;
+    Ok((remote, branch, known.then_some(tracking)))
+}
+
+/// What a forced push of `local` would take off the server, as of the last fetch: the commits
+/// there that aren't in `local`, leaving out those whose change is (rebased ones, say).
+/// `hash` is the commit the server has now; the push is only allowed while that's still so.
+pub fn push_loss(root: &Path, local: &str, upstream: Option<&str>) -> R<Value> {
+    let (remote, branch, tracking) = push_target(root, local, upstream)?;
+    let target = format!("{remote}/{branch}");
+    let Some(tracking) = tracking else {
+        return Ok(json!({ "remote": remote, "branch": branch, "target": target, "hash": null, "behind": 0, "total": 0, "authors": [], "commits": [] }));
+    };
+    let mine = format!("refs/heads/{local}");
+    let hash = out(root, &["rev-parse", &tracking])?.trim().to_string();
+    let behind = relation(root, &mine, &hash)?["behind"].as_i64().unwrap_or(0);
+    let me = out_ok(root, &["config", "user.email"], &[0, 1])?.stdout.trim().to_lowercase();
+    let mut commits = vec![];
+    let mut authors: Vec<(String, bool, usize)> = vec![];
+    if behind > 0 {
+        let s = out(root, &["log", "--right-only", "--cherry-pick", "--format=%H%x1f%an%x1f%ae%x1f%s%x1e", &format!("{mine}...{hash}"), "--"])?;
+        for rec in s.split('\x1e').map(|r| r.trim_start_matches('\n')).filter(|r| !r.is_empty()) {
+            let f: Vec<&str> = rec.splitn(4, '\x1f').collect();
+            let (h, name, mail, subject) = (f[0], f.get(1).copied().unwrap_or(""), f.get(2).copied().unwrap_or(""), f.get(3).copied().unwrap_or(""));
+            let yours = !me.is_empty() && mail.to_lowercase() == me;
+            match authors.iter_mut().find(|a| if yours { a.1 } else { !a.1 && a.0 == name }) {
+                Some(a) => a.2 += 1,
+                None => authors.push((name.to_string(), yours, 1)),
+            }
+            commits.push(json!({ "hash": h, "author": name, "yours": yours, "subject": subject }));
+        }
+    }
+    authors.sort_by_key(|a| std::cmp::Reverse(a.2));
+    let total = commits.len();
+    commits.truncate(200);
+    let authors: Vec<Value> = authors.into_iter().map(|(name, yours, count)| json!({ "name": name, "yours": yours, "count": count })).collect();
+    Ok(json!({ "remote": remote, "branch": branch, "target": target, "hash": hash, "behind": behind, "total": total, "authors": authors, "commits": commits }))
+}
+
+/// How many commits only this branch (and `twin`, its copy on a remote) leads to: deleting both leaves them on no branch.
+pub fn only_on(root: &Path, branch: &str, twin: Option<&str>) -> R<i64> {
+    let mut args = vec!["rev-list".to_string(), "--count".into(), format!("refs/heads/{branch}"), "--not".into(), format!("--exclude=refs/heads/{branch}"), "--exclude=refs/stash".into()];
+    if let Some(t) = twin {
+        args.push(format!("--exclude=refs/remotes/{t}"));
+        // origin/HEAD is only another name for the default branch
+        args.push("--exclude=refs/remotes/*/HEAD".into());
+    }
+    args.push("--all".into());
+    Ok(out(root, &args)?.trim().parse().unwrap_or(0))
+}
+
+/// Files whose conflicts have been resolved (staged) in the merge, rebase step or cherry-pick under way.
+fn resolved_count(root: &Path) -> usize {
+    let s = out(root, &["ls-files", "--resolve-undo", "-z"]).unwrap_or_default();
+    s.split('\0').filter_map(|l| l.split_once('\t').map(|x| x.1)).collect::<std::collections::HashSet<_>>().len()
+}
+
 pub fn stashes(root: &Path) -> R<Value> {
     let r = out_ok(root, &["stash", "list", "--format=%gd%x1f%H%x1f%at%x1f%gs%x1e"], &[0, 128])?;
     let mut list = vec![];
@@ -598,6 +678,15 @@ fn only_candidate(root: &Path, bad: &Value, good: &[Value]) -> Option<String> {
     (left == [bad]).then(|| bad.to_string())
 }
 
+/// How many commits could still be the one after this test, and about how many tests that takes.
+fn bisect_left(root: &Path, bad: &Value, good: &[Value]) -> Option<(i64, i64)> {
+    let mut args = vec!["rev-list", "--bisect-vars", bad.as_str()?, "--not"];
+    args.extend(good.iter().filter_map(|g| g.as_str()));
+    let s = out(root, &args).ok()?;
+    let num = |k: &str| s.lines().find_map(|l| l.strip_prefix(k)?.trim_matches('\'').parse().ok());
+    Some((num("bisect_nr=")?, num("bisect_steps=")?))
+}
+
 pub fn bisect_state(root: &Path, dir: &Path) -> Value {
     if !dir.join("BISECT_START").exists() {
         return Value::Null;
@@ -624,8 +713,9 @@ pub fn bisect_state(root: &Path, dir: &Path) -> Value {
         .rev()
         .find_map(|l| l.strip_prefix("# first bad commit: [").map(|r| r.split(']').next().unwrap_or("").to_string()))
         .or_else(|| only_candidate(root, &bad, &good));
+    let left = if first_bad.is_none() && !good.is_empty() { bisect_left(root, &bad, &good) } else { None };
     let start = read_git_file(dir, "BISECT_START").unwrap_or_default().trim().to_string();
-    json!({ "active": true, "bad": bad, "good": good, "skipped": skipped, "firstBad": first_bad, "startedFrom": start })
+    json!({ "active": true, "bad": bad, "good": good, "skipped": skipped, "firstBad": first_bad, "startedFrom": start, "left": left.map(|l| l.0), "steps": left.map(|l| l.1) })
 }
 
 // ---------------------------------------------------------------- snapshot
@@ -686,6 +776,7 @@ pub fn snapshot(root: &Path, limit: usize, filter: &GraphFilter) -> R<Value> {
         "bisect": bisect_state(root, &dir),
         "state": state,
         "rebase": rebase,
+        "resolved": if state.is_some() { resolved_count(root) } else { 0 },
         "mergeMessage": merge_message,
         "limit": limit,
         "more": count >= limit,
@@ -1064,8 +1155,10 @@ pub fn blame(root: &Path, path: &str, rev: Option<&str>) -> R<Value> {
     Ok(json!({ "path": path, "rev": rev, "lines": lines, "commits": commits }))
 }
 
+/// HEAD's steps, newest first. With `--date=unix` git writes each step's own time in its
+/// selector, `HEAD@{1798269568}`; `%ct` would be the date of the commit it went to.
 pub fn reflog(root: &Path, limit: usize) -> R<Value> {
-    let r = out_ok(root, &["reflog", "show", &format!("-n{limit}"), "--format=%H%x1f%gd%x1f%gs%x1f%ct%x1f%s", "HEAD", "--"], &[0, 128])?;
+    let r = out_ok(root, &["reflog", "show", "--date=unix", &format!("-n{limit}"), "--format=%H%x1f%gd%x1f%gs%x1f%s", "HEAD", "--"], &[0, 128])?;
     let mut list = vec![];
     if r.code == 0 {
         for line in r.stdout.lines() {
@@ -1073,7 +1166,8 @@ pub fn reflog(root: &Path, limit: usize) -> R<Value> {
             if f.len() < 4 {
                 continue;
             }
-            list.push(json!({ "hash": f[0], "selector": f[1], "action": f[2], "time": f[3].parse::<i64>().unwrap_or(0), "subject": f.get(4).copied().unwrap_or("") }));
+            let time = f[1].rsplit_once("@{").and_then(|(_, t)| t.trim_end_matches('}').parse::<i64>().ok()).unwrap_or(0);
+            list.push(json!({ "hash": f[0], "action": f[2], "time": time, "subject": f[3] }));
         }
     }
     Ok(Value::Array(list))

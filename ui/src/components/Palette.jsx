@@ -4,11 +4,15 @@ import { ui } from '../ui.js';
 import { basename } from '../lib/format.js';
 import { current } from '../current.js';
 import { SearchList } from './Dropdown.jsx';
+import { useDialog } from '../lib/dialogs.js';
 import { runOnRepos } from '../repoOps.js';
 import { revealLabel, terminalLabel } from '../platform.js';
 
 // ⌘P: run any action, check out a branch, or jump to a repository by typing.
-export default function Palette({ settings, onClose, nav }) {
+const REMEMBERED = 5;
+const COMMANDS = new Set(['repo', 'app']); // the groups whose items are commands, not places
+
+export default function Palette({ settings, update, onClose, nav }) {
   const groups = useMemo(() => {
     const repo = current.repo && settings.view === 'repo' && settings.activeTab === current.repo.root ? current.repo : null;
     const snap = repo ? repo.getSnap() : null;
@@ -25,11 +29,12 @@ export default function Palette({ settings, onClose, nav }) {
           { id: 'pull', label: 'Pull', icon: 'pull', hint: '⇧⌘L', run: () => a.pull() },
           { id: 'pull-rebase', label: 'Pull (rebase)', icon: 'pull', run: () => a.pull('rebase') },
           { id: 'push', label: 'Push', icon: 'push', hint: '⇧⌘P', run: () => a.push() },
-          { id: 'force', label: 'Force push (with lease)…', icon: 'push', run: () => a.forcePush() },
+          { id: 'force', label: 'Force push…', icon: 'push', run: () => a.forcePush() },
           { id: 'branch', label: 'Create branch…', icon: 'branch', hint: '⌘B', run: () => a.createBranch() },
           { id: 'stash', label: 'Stash all changes', icon: 'stash', hint: '⇧⌘S', run: () => a.stash() },
           { id: 'stash-msg', label: 'Stash with message…', icon: 'stash', run: () => a.stashWithMessage() },
           { id: 'pop', label: 'Pop latest stash', icon: 'pop', run: () => a.pop() },
+          { id: 'commit-push', label: 'Commit and push', icon: 'push', hint: '⇧⌘↩', run: () => bus.emit('commit-now', true) },
           { id: 'stage-all', label: 'Stage all changes', icon: 'plus', hint: '⇧⌘A', run: () => a.stageAll() },
           { id: 'unstage-all', label: 'Unstage all changes', icon: 'minus', run: () => a.unstageAll() },
           { id: 'discard-all', label: 'Discard all unstaged changes…', icon: 'trash', run: () => a.discardAll() },
@@ -61,13 +66,27 @@ export default function Palette({ settings, onClose, nav }) {
             .map((r) => ({ id: `cr:${r.name}`, label: r.name, icon: 'cloud', keywords: 'checkout switch', run: () => a.checkout({ kind: 'remote', ...r }) })),
         ],
       });
+      g.push({
+        id: 'tags',
+        label: 'Tags',
+        onlyWhenQuery: true,
+        limit: 8,
+        items: (snap.refs.tags || []).map((t) => ({ id: `tag:${t.name}`, label: t.name, icon: 'tag', keywords: 'tag', run: () => repo.selectCommit(t.hash) })),
+      });
+      g.push({
+        id: 'stashes',
+        label: 'Stashes',
+        onlyWhenQuery: true,
+        limit: 8,
+        items: (snap.stashes || []).map((s) => ({ id: `st:${s.hash}`, label: s.subject, icon: 'archive', keywords: 'stash', run: () => repo.selectCommit(s.hash) })),
+      });
       if (cur) {
         g.push({
           id: 'merge',
           label: `Merge into ${cur}`,
           onlyWhenQuery: true,
           limit: 6,
-          items: locals.map((b) => ({ id: `mg:${b.name}`, label: `Merge ${b.name}`, icon: 'merge', keywords: b.name, run: () => a.merge(b.name) })),
+          items: locals.map((b) => ({ id: `mg:${b.name}`, label: `Merge ${b.name}`, icon: 'merge', run: () => a.merge({ kind: 'local', name: b.name }) })),
         });
       }
     }
@@ -90,7 +109,7 @@ export default function Palette({ settings, onClose, nav }) {
       id: 'repos',
       label: 'Repositories',
       limit: 8,
-      items: [...favs, ...recent].map((p) => ({ id: `repo:${p}`, label: basename(p), icon: favs.includes(p) ? 'star' : 'folder', title: p, keywords: p, run: () => nav.openPath(p) })),
+      items: [...favs, ...recent].map((p) => ({ id: `repo:${p}`, label: basename(p), icon: favs.includes(p) ? 'star' : 'folder', title: p, place: p, run: () => nav.openPath(p) })),
     });
 
     g.push({
@@ -113,19 +132,25 @@ export default function Palette({ settings, onClose, nav }) {
         { id: 'updates', label: 'Check for updates…', icon: 'download', keywords: 'update new version', run: () => nav.checkUpdates() },
       ],
     });
+    const commands = new Map(g.filter((x) => COMMANDS.has(x.id)).flatMap((x) => x.items.map((it) => [it.id, it])));
+    const last = (settings.recentCommands || []).map((id) => commands.get(id)).filter(Boolean).slice(0, REMEMBERED);
+    if (last.length) g.unshift({ id: 'recent', label: 'Used last', onlyBefore: true, items: last.map((it) => ({ ...it, id: `last:${it.id}`, command: it.id })) });
     return g;
   }, [settings, nav]);
+  const remember = (it) => {
+    const id = it.command || it.id;
+    if (!groups.some((x) => COMMANDS.has(x.id) && x.items.some((c) => c.id === id))) return;
+    update({ recentCommands: [id, ...(settings.recentCommands || []).filter((x) => x !== id)].slice(0, 12) });
+  };
 
+  const d = useDialog(onClose);
   return (
     <div className="modal-backdrop palette-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div
         className="palette"
-        onKeyDown={(e) => {
-          if (e.key === 'Escape') {
-            e.preventDefault();
-            onClose();
-          }
-        }}
+        {...d.props}
+        aria-labelledby={undefined}
+        aria-label="Commands"
       >
         <SearchList
           groups={groups}
@@ -133,6 +158,7 @@ export default function Palette({ settings, onClose, nav }) {
           maxHeight={420}
           onPick={(it) => {
             onClose();
+            remember(it);
             setTimeout(() => it.run && it.run(), 0);
           }}
         />

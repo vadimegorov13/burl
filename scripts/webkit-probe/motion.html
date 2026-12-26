@@ -1,0 +1,40 @@
+<!doctype html>
+<!-- The real repository view and dialogs on a made-up repository, for motion.test.jsx.
+     `make probe` bundles it into dist/probe/. -->
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="../../ui/styles.css" />
+    <style>
+      html,
+      body {
+        width: 1000px;
+        height: 700px;
+      }
+      #root {
+        height: 700px;
+        display: flex;
+        flex-direction: column;
+      }
+    </style>
+    <script>
+      // The Rust side isn't here: `snapshot` answers with window.shown, everything else with nothing.
+      const handlers = {};
+      window.emit = (ch, v) => (handlers[ch] || []).forEach((f) => f(v));
+      const none = () => Promise.resolve({ ok: true, data: null });
+      window.burl = {
+        git: (op) => Promise.resolve({ ok: true, data: op === 'snapshot' ? window.shown : null }),
+        app: none,
+        on: (ch, f) => ((handlers[ch] = handlers[ch] || []).push(f), () => (handlers[ch] = handlers[ch].filter((x) => x !== f))),
+        askpassReply: () => {},
+        term: { create: none, kill: none, titles: none, write: () => {}, resize: () => {} },
+      };
+      // A hidden page gets no animation frames.
+      window.requestAnimationFrame = (f) => setTimeout(f, 16);
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script src="../../dist/probe/motion.bundle.js"></script>
+  </body>
+</html>

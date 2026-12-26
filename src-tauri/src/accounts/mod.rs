@@ -20,6 +20,7 @@ pub mod github;
 pub mod gitlab;
 pub mod http;
 pub mod prompt;
+pub mod repos;
 pub mod store;
 
 use crate::settings::Settings;

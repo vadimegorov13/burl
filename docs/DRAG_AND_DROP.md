@@ -16,7 +16,7 @@ This comes from reading the versions Burl builds against, not from a real mouse 
 
 **So drags inside the window are pointer-based**: mouse down, move, mouse up, with Burl drawing its own drag image and finding the target itself. Native file drops stay as they are.
 
-The same cause broke three other HTML5 drags. Reordering tabs moved to the same engine on 2026-12-14 (`RepoTabs` in `App.jsx`), and so did Repositories (`Home.jsx`: a repository onto Favorites or a group in the side card, along an ordered list, and groups among themselves). One still uses HTML5 and can move later: reordering rows in the interactive rebase dialog (`Dialogs.jsx`).
+The same cause broke three other HTML5 drags. Reordering tabs moved to the same engine on 2026-12-14 (`RepoTabs` in `App.jsx`), and so did Repositories (`Home.jsx`: a repository onto Favorites or a group in the side card, along an ordered list, and groups among themselves). The last one, reordering rows in the interactive rebase dialog (`Dialogs.jsx`), moved on 2026-12-25. While something is being dragged, Esc gives up the drag and leaves the dialog open.
 
 ## 2. Rules
 
@@ -195,7 +195,7 @@ Refs go to git by full name (`refs/heads/…`, `refs/remotes/…`, `refs/tags/�
 | `irebase-source` | `rebase-source`; if it finishes cleanly, open the existing interactive rebase dialog on S's commits (`interactiveRebase(oldest)`, where `oldest` is the commit just above T's tip in `historyInfo().chain`). If T's tip isn't in the chain, toast: "Rebased. Right-click a commit and choose Interactive rebase to edit them." | Each step records its own entry |
 | `reset-target`, `reset-source` | Confirm first (below). X current: `git.reset(root, hash, 'keep')`. Otherwise `git.moveBranch(root, X, hash)` | X current: `reset --keep` back. Otherwise `git.moveBranch(root, X, before)`, `anyHead` |
 | `push`, `push-target`, `publish` | `git.pushBranch(root, remote, local, remoteBranch, { setUpstream })`, with `setUpstream` true only when the local branch has no upstream | None: a push can't be taken back from Burl |
-| `push-force` | Confirm first, then `pushBranch` with `{ force: true }` (`--force-with-lease`) | None |
+| `push-force` | `forcePushTo`: fetch, name the commits it would remove (`checkForcePush`), confirm, then `pushBranch` with `{ force: true, expect }` | None |
 | `push-tag` | Existing `git.pushTag(root, remote, name)` | None |
 | `track` | `git.setUpstream(root, X, 'origin/y')` | `git.setUpstream(root, X, previous)`, where a missing previous upstream unsets it; `anyHead` |
 | `checkout-remote` | Existing `checkout(pill)` | Existing |
@@ -241,7 +241,7 @@ All are argument lists to the `git` binary, as everywhere else.
 | `relation(root, a, b)` → `{ ahead, behind }` | `git rev-list --left-right --count a...b` | read.rs. `ahead` is the left count (only in `a`) |
 | `moveBranch(root, name, hash)` | `git branch -f --no-track <name> <hash>` | write.rs. Git refuses when the branch is checked out in any worktree; `--no-track` with a hash leaves the upstream setting alone (both checked against git 2.50) |
 | `fastForward(root, branch, target)` (existing) | keep the ancestor check; replace `update-ref` with `git branch -f --no-track <branch> <target's hash>` | **Fixes a hazard**: `update-ref` moves a branch that another worktree has checked out without complaint, and that worktree then shows changes nobody made |
-| `pushBranch(root, remote, local, remoteBranch, opts)` | `git push --progress [--force-with-lease] [-u] <remote> refs/heads/<local>:refs/heads/<remoteBranch>` | write.rs, with progress like `push`. `opts`: `force`, `setUpstream` |
+| `pushBranch(root, remote, local, remoteBranch, opts)` | `git push --progress [--force-with-lease=<branch>:<expect>] [-u] <remote> refs/heads/<local>:refs/heads/<remoteBranch>` | write.rs, with progress like `push`. `opts`: `setUpstream`; `force` with `expect`, the commit it replaces (required) |
 | `setUpstream(root, branch, upstream)` (existing) | when `upstream` is null: `git branch --unset-upstream <branch>` | for undoing `track` |
 
 *As built*: `fastForward` turns the target into a commit with `git rev-parse --verify -q <target>^{commit}` and then runs `moveBranch`. `relation` is asked with full ref names (`refs/heads/…`, `refs/remotes/…`, `refs/tags/…`) or a commit's hash, so it counts what the refs are now; resets and branch moves use the hashes of the snapshot read again at drop time.

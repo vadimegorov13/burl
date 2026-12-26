@@ -41,3 +41,31 @@ export function parseConflicts(text) {
   return { parts, trailingNewline };
 }
 
+export function resolvedLines(c, choice, custom) {
+  switch (choice) {
+    case 'ours': return c.ours;
+    case 'theirs': return c.theirs;
+    case 'ours-theirs': return [...c.ours, ...c.theirs];
+    case 'theirs-ours': return [...c.theirs, ...c.ours];
+    case 'base': return c.base || [];
+    case 'custom': return (custom || '').split('\n');
+    default: return null;
+  }
+}
+
+export function buildResult(parsed, choices, customs) {
+  const out = [];
+  let unresolved = 0;
+  parsed.parts.forEach((p, i) => {
+    if (p.type === 'text') out.push(...p.lines);
+    else {
+      const r = resolvedLines(p, choices[i], customs[i]);
+      if (r) out.push(...r);
+      else {
+        unresolved++;
+        out.push(`<<<<<<< ${p.oursLabel}`, ...p.ours, '=======', ...p.theirs, `>>>>>>> ${p.theirsLabel}`);
+      }
+    }
+  });
+  return { text: out.join('\n') + (parsed.trailingNewline ? '\n' : ''), unresolved };
+}

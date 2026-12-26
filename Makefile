@@ -80,6 +80,9 @@ probe: mac-only
 	@mkdir -p dist/probe
 	npx esbuild scripts/webkit-probe/drag.test.js --bundle --format=iife --target=safari15 --log-level=warning --outfile=dist/probe/drag.bundle.js
 	npx esbuild scripts/webkit-probe/wiring.test.jsx --bundle --format=iife --target=safari15 --jsx=automatic --define:process.env.NODE_ENV=\"production\" --log-level=warning --outfile=dist/probe/wiring.bundle.js
+	npx esbuild scripts/webkit-probe/motion.test.jsx --bundle --format=iife --target=safari15 --jsx=automatic --define:process.env.NODE_ENV=\"production\" --log-level=warning --outfile=dist/probe/motion.bundle.js
+	npx esbuild scripts/webkit-probe/keys.test.jsx --bundle --format=iife --target=safari15 --jsx=automatic --define:process.env.NODE_ENV=\"production\" --log-level=warning --outfile=dist/probe/keys.bundle.js
+	npx esbuild scripts/webkit-probe/lists.test.jsx --bundle --format=iife --target=safari15 --jsx=automatic --define:process.env.NODE_ENV=\"production\" --log-level=warning --outfile=dist/probe/lists.bundle.js
 	swiftc -O -o dist/probe/webkit-probe scripts/webkit-probe/probe.swift
 	@echo "== column resize highlight (docs/COLUMN_RESIZE_HIGHLIGHT.md)"
 	@dist/probe/webkit-probe . scripts/webkit-probe/columns.html 1000 160
@@ -87,6 +90,14 @@ probe: mac-only
 	@dist/probe/webkit-probe . scripts/webkit-probe/drag.html 1000 700
 	@echo "== the sidebar and graph wired to it, with the real rules"
 	@dist/probe/webkit-probe . scripts/webkit-probe/wiring.html 1000 700
+	@echo "== motion (docs/DESIGN.md, Motion)"
+	@dist/probe/webkit-probe . scripts/webkit-probe/motion.html 1000 700
+	@echo "== the keyboard (docs/DESIGN.md, From the keyboard)"
+	@dist/probe/webkit-probe . scripts/webkit-probe/keys.html 1000 700
+	@echo "== Repositories and Radar, at the narrowest window and two wider (docs/DESIGN.md)"
+	@dist/probe/webkit-probe . scripts/webkit-probe/lists.html 960 600
+	@dist/probe/webkit-probe . scripts/webkit-probe/lists.html 1200 760
+	@dist/probe/webkit-probe . scripts/webkit-probe/lists.html 1440 900
 
 harness:
 	node build.mjs --dev && cd src-tauri && cargo build --features harness,tauri/custom-protocol

@@ -1,7 +1,8 @@
 import React, { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
-import { app } from '../api.js';
+import { app, popupMenu } from '../api.js';
 import { ui } from '../ui.js';
 import { Icon } from './common.jsx';
+import KeyList from './KeyList.jsx';
 import { isMac, keys, terminalLabel, inBrackets } from '../platform.js';
 import {
   subscribe,
@@ -91,6 +92,22 @@ export default function TerminalPanel({ root, height, setHeight }) {
     window.addEventListener('mouseup', up);
   };
 
+  const more = async (e) => {
+    const s = activeSession(root);
+    const id = await popupMenu(
+      [
+        { id: 'clear', label: 'Clear', hint: isMac ? '⌘K' : undefined, icon: 'trash', enabled: !!s },
+        { id: 'window', label: terminalLabel(), icon: 'external' },
+        { type: 'separator' },
+        { id: 'close', label: 'Close this terminal', icon: 'x', enabled: !!s },
+      ],
+      e.currentTarget.getBoundingClientRect(),
+    );
+    if (id === 'clear') s.term.clear();
+    if (id === 'window') app.openTerminal(root);
+    if (id === 'close') closeSession(s.id);
+  };
+
   return (
     <div className="term-panel" style={{ height }}>
       <div className="term-resize" onMouseDown={startResize} title="Drag to resize" />
@@ -98,10 +115,13 @@ export default function TerminalPanel({ root, height, setHeight }) {
         <span className="term-label">
           <Icon name="terminal" size={13} /> Terminal
         </span>
-        <div className="term-tabs">
+        <KeyList className="term-tabs" role="tablist" horizontal label="Terminals">
           {st.sessions.map((s) => (
             <div
               key={s.id}
+              role="tab"
+              aria-selected={s.id === st.active}
+              data-key={s.id}
               className={`term-tab${s.id === st.active ? ' on' : ''}`}
               onClick={() => setActive(root, s.id)}
               onMouseDown={(e) => e.button === 1 && closeSession(s.id)}
@@ -128,16 +148,13 @@ export default function TerminalPanel({ root, height, setHeight }) {
           >
             <Icon name="plus" size={13} />
           </button>
-        </div>
+        </KeyList>
         <span className="ph-spacer" />
-        <button className="icon-btn" title={isMac ? 'Clear (⌘K)' : 'Clear'} onClick={() => activeSession(root)?.term.clear()}>
-          <Icon name="trash" size={13} />
+        <button className="btn btn-xs" title={`Hide the terminals; they keep running${inBrackets('⌃`')}`} onClick={() => setOpen(root, false)}>
+          Hide
         </button>
-        <button className="icon-btn" title={terminalLabel()} onClick={() => app.openTerminal(root)}>
-          <Icon name="external" size={13} />
-        </button>
-        <button className="icon-btn" title={`Hide terminal${inBrackets('⌃`')}`} onClick={() => setOpen(root, false)}>
-          <Icon name="chevronDown" size={14} />
+        <button className="icon-btn" title="More" aria-haspopup="menu" onClick={more}>
+          <Icon name="more" size={14} />
         </button>
       </div>
       <div className="term-body" ref={hostRef} />

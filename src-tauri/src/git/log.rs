@@ -21,7 +21,7 @@ const TAIL: usize = 12 * 1024;
 
 /// Operations that only read. Everything else the interface asks git for is an action.
 const READS: &[&str] = &[
-    "repoRoot", "snapshot", "status", "commitDetails", "diff", "blobPair", "lastMessage", "getConfig", "isAncestor", "relation",
+    "repoRoot", "snapshot", "status", "commitDetails", "diff", "blobPair", "lastMessage", "getConfig", "isAncestor", "relation", "pushLoss", "onlyOn", "resetPreview",
     "conflictFile", "compareFiles", "summaries", "remoteUrl", "fileHistory", "blame", "reflog", "searchCommits", "treeFiles", "fileAt",
     "worktrees", "lfsFiles", "conflictLabels",
 ];

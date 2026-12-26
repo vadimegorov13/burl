@@ -6,7 +6,7 @@
 //
 // Nothing here knows about git. It is told how to read a source from an
 // element, how to judge a target, what to show, and what to call on a drop,
-// so tabs, Home and the rebase dialog can move onto it later.
+// so tabs, Home and the rebase dialog use it too.
 //
 //   const off = installPointerDrag(rootElement, {
 //     source: (el) => ({ data, label }) | null,       // el: the closest [data-drag]

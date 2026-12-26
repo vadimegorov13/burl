@@ -18,8 +18,10 @@ const PATHS = {
   branch: <><line x1="6" y1="3" x2="6" y2="15" /><circle cx="18" cy="6" r="3" /><circle cx="6" cy="18" r="3" /><path d="M18 9a9 9 0 0 1-9 9" /></>,
   merge: <><circle cx="18" cy="18" r="3" /><circle cx="6" cy="6" r="3" /><path d="M6 21V9a9 9 0 0 0 9 9" /></>,
   commit: <><circle cx="12" cy="12" r="4" /><line x1="1.05" y1="12" x2="7" y2="12" /><line x1="17.01" y1="12" x2="22.96" y2="12" /></>,
-  stash: <><path d="M3 13v6a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-6" /><path d="M12 3v11" /><path d="m8 10 4 4 4-4" /></>,
-  pop: <><path d="M3 13v6a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-6" /><path d="M12 15V4" /><path d="m8 8 4-4 4 4" /></>,
+  stash: <><path d="M4 10v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-9" /><path d="M4 10 1.5 6.5" /><path d="m20 10 2.5-3.5" /><path d="M12 2v14" /><path d="m8 12 4 4 4-4" /></>,
+  pop: <><path d="M4 10v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-9" /><path d="M4 10 1.5 6.5" /><path d="m20 10 2.5-3.5" /><path d="M12 16V2" /><path d="m8 6 4-4 4 4" /></>,
+  pilcrow: <><path d="M13 4v16" /><path d="M17 4v16" /><path d="M19 4H9.5a4.5 4.5 0 0 0 0 9H13" /></>,
+  chevronsRight: <><path d="m6 17 5-5-5-5" /><path d="m13 17 5-5-5-5" /></>,
   archive: <><polyline points="21 8 21 21 3 21 3 8" /><rect x="1" y="3" width="22" height="5" /><line x1="10" y1="12" x2="14" y2="12" /></>,
   undo: <><path d="M3 7v6h6" /><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13" /></>,
   terminal: <><polyline points="4 17 10 11 4 5" /><line x1="12" y1="19" x2="20" y2="19" /></>,
@@ -52,6 +54,7 @@ const PATHS = {
   fetch: <><polyline points="8 17 12 21 16 17" /><line x1="12" y1="12" x2="12" y2="21" /><path d="M20.88 18.09A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.29" /></>,
   edit: <><path d="M12 20h9" /><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" /></>,
   trash: <><polyline points="3 6 5 6 21 6" /><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /></>,
+  lock: <><rect x="3" y="11" width="18" height="11" rx="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" /></>,
   key: <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4" />,
   star: <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />,
   clock: <><circle cx="12" cy="12" r="10" /><polyline points="12 6 12 12 16 14" /></>,
@@ -111,6 +114,11 @@ export function Icon({ name, size = 16, className = '', strokeWidth = 2, style }
       {PATHS[name]}
     </svg>
   );
+}
+
+/** The arrow of something that folds: points right, and turns down while it's open. */
+export function FoldArrow({ open, size = 12, className = '' }) {
+  return <Icon name="chevronRight" size={size} className={`fold-arrow${open ? ' open' : ''} ${className}`} />;
 }
 
 export function Logo({ size = 56, tile = true }) {
@@ -183,6 +191,23 @@ export function StatusBadge({ status }) {
   return (
     <span className={`status-badge ${info.cls}`} title={info.label}>
       {info.glyph}
+    </span>
+  );
+}
+
+/**
+ * A long branch or tag name cut in the middle, so names that begin alike stay
+ * apart by their ends. `paint(part, offset)` draws each part (search matches).
+ */
+export function MidName({ text, keep = 10, paint = (s) => s }) {
+  if (text.length < keep + 6) return paint(text, 0);
+  let cut = text.length - keep;
+  const c = text.charCodeAt(cut);
+  if (c >= 0xdc00 && c <= 0xdfff) cut--; // never through the middle of an emoji
+  return (
+    <span className="mid-name">
+      <span className="mid-head">{paint(text.slice(0, cut), 0)}</span>
+      <span className="mid-tail">{paint(text.slice(cut), cut)}</span>
     </span>
   );
 }

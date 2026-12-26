@@ -3,6 +3,7 @@ import { app, on } from '../api.js';
 import { basename } from '../lib/format.js';
 import { Icon, Spinner } from './common.jsx';
 import { Select, Toggle } from './Dropdown.jsx';
+import { useDialog } from '../lib/dialogs.js';
 
 const DEPTHS = [
   { value: 1, label: 'Just its subfolders' },
@@ -80,11 +81,6 @@ export default function ScanDialog({ settings, update, home, initialDir, onClose
 
   useEffect(() => {
     const onKey = (e) => {
-      if (e.key === 'Escape' && !document.querySelector('.popover')) {
-        e.preventDefault();
-        e.stopPropagation();
-        cancelOrClose();
-      }
       if (e.key === 'Enter' && phase === 'setup' && !document.querySelector('.popover')) {
         e.preventDefault();
         start();
@@ -93,6 +89,8 @@ export default function ScanDialog({ settings, update, home, initialDir, onClose
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   });
+
+  const d = useDialog(() => cancelOrClose());
 
   const add = () => {
     const paths = [...checked];
@@ -109,8 +107,8 @@ export default function ScanDialog({ settings, update, home, initialDir, onClose
 
   return (
     <div className="modal-backdrop">
-      <div className="modal wide scan-modal" role="dialog" aria-modal="true">
-        <div className="modal-title">Scan a folder for repositories</div>
+      <div className="modal wide scan-modal" {...d.props}>
+        <div className="modal-title" id={d.titleId} role="heading" aria-level={1}>Scan a folder for repositories</div>
 
         {phase === 'setup' && (
           <div className="modal-body">
@@ -136,21 +134,21 @@ export default function ScanDialog({ settings, update, home, initialDir, onClose
                   <div className="scan-opt-label">Look inside subfolders</div>
                   <div className="pref-hint">Deeper scans find more but take longer on big folders.</div>
                 </div>
-                <Select value={depth} options={DEPTHS} onChange={setDepth} width={200} />
+                <Select label="How deep to look" value={depth} options={DEPTHS} onChange={setDepth} width={200} />
               </div>
               <div className="scan-opt">
                 <div>
                   <div className="scan-opt-label">Skip hidden folders</div>
                   <div className="pref-hint">Folders whose names start with a dot, like .config.</div>
                 </div>
-                <Toggle checked={skipHidden} onChange={setSkipHidden} />
+                <Toggle label="Skip hidden folders" checked={skipHidden} onChange={setSkipHidden} />
               </div>
               <div className="scan-opt">
                 <div>
                   <div className="scan-opt-label">Include repositories inside other repositories</div>
                   <div className="pref-hint">Submodules and repos nested in another repo’s folder.</div>
                 </div>
-                <Toggle checked={nested} onChange={setNested} />
+                <Toggle label="Include repositories inside other repositories" checked={nested} onChange={setNested} />
               </div>
               <p className="hint">
                 <Icon name="checkCircle" size={12} /> Burl always skips node_modules, virtualenvs, app bundles and ~/Library, so scanning your
@@ -204,7 +202,7 @@ export default function ScanDialog({ settings, update, home, initialDir, onClose
                 <div className="scan-tools">
                   <div className="sb-filter scan-filter">
                     <Icon name="search" size={13} />
-                    <input value={filter} placeholder="Filter results" spellCheck={false} onChange={(e) => setFilter(e.target.value)} />
+                    <input value={filter} placeholder="Filter results" aria-label="Filter results" spellCheck={false} onChange={(e) => setFilter(e.target.value)} />
                   </div>
                   <button
                     className="link-btn"

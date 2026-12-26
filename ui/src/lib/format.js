@@ -20,6 +20,15 @@ export function hexToRgba(hex, a) {
   return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
 }
 
+/** Where the repository is, in words: a branch, what git is in the middle of, or a commit. */
+export function whereAt(s) {
+  if (!s) return null;
+  if (s.branch) return s.branch;
+  if (s.state === 'rebase') return s.rebase?.branch && s.rebase.branch !== 'detached HEAD' ? `Rebasing ${s.rebase.branch}` : 'Rebasing';
+  if (s.bisect) return s.bisect.startedFrom && !/^[0-9a-f]{40}$/.test(s.bisect.startedFrom) ? `Bisecting ${s.bisect.startedFrom}` : 'Bisecting';
+  return s.head ? `detached at ${shortHash(s.head)}` : 'no commits yet';
+}
+
 export function shortHash(h) {
   return h ? h.slice(0, 7) : '';
 }
@@ -50,6 +59,27 @@ export function relativeTime(sec) {
   return formatDate(sec, false);
 }
 
+/** The same in a few characters, for a narrow column: "8m", "3d", "Nov 2", "2024". */
+export function shortTime(sec, absolute = false, now = Date.now() / 1000) {
+  if (!sec) return '';
+  const diff = now - sec;
+  if (!absolute) {
+    if (diff < 60) return 'now';
+    if (diff < 3600) return `${Math.floor(diff / 60)}m`;
+    if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
+    if (diff < 86400 * 30) return `${Math.floor(diff / 86400)}d`;
+  }
+  const d = new Date(sec * 1000);
+  if (d.getFullYear() !== new Date(now * 1000).getFullYear()) return String(d.getFullYear());
+  return d.toLocaleString(undefined, { month: 'short', day: 'numeric' });
+}
+
+/** "3 days ago · " to go before a full date, or nothing once the relative time is itself a date. */
+export function timeAgo(sec) {
+  const r = relativeTime(sec);
+  return !r || r === formatDate(sec, false) ? '' : `${r} · `;
+}
+
 export function formatDate(sec, withTime = true) {
   if (!sec) return '';
   const d = new Date(sec * 1000);
@@ -64,7 +94,9 @@ export function splitPath(p) {
 }
 
 export function basename(p) {
-  return p.replace(/\/+$/, '').split('/').pop();
+  // C:\work\api and \\server\share too; elsewhere a backslash is part of a name
+  const windows = /^([a-z]:[\\/]|\\\\)/i.test(p);
+  return p.replace(windows ? /[\\/]+$/ : /\/+$/, '').split(windows ? /[\\/]/ : '/').pop();
 }
 
 export const STATUS_INFO = {

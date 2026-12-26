@@ -22,7 +22,7 @@ Burl needs git: on macOS the Command Line Tools (`xcode-select --install`) or Ho
 
 - **Commit graph**: lanes in each branch's colour, avatars, branch/tag/remote pills, ahead/behind, resizable columns. Hide a branch or solo one. Select several commits to cherry-pick, revert, squash, drop, compare or save as a patch.
 - **Drag branches**: drop a branch, remote branch or tag (from the sidebar or the graph) on another branch, a remote, a commit, a sidebar header or folder, and a menu offers what can happen between them: fast-forward, merge, rebase, reset, push, track, compare, open a pull request, rename, new branch, tag or worktree. Whatever moves or renames a branch can be undone; a push can't. Drop it on a text field or the terminal to type its name.
-- **Changes**: stage files, hunks or single lines; discard them (undoable); unified or split diffs with syntax colours; ignore whitespace; image diffs (side by side, swipe, onion skin); binary and Git LFS sizes. Commit with amend, co-authors, sign-off, or skipping hooks once.
+- **Changes**: stage one file, several, parts of a file or single lines; go from change to change with the keyboard; see which words changed; discard them (undoable); unified or split diffs with syntax colours; ignore whitespace; image diffs (side by side, swipe across, fade over); binary and Git LFS sizes. Commit with amend, co-authors, sign-off, or skipping hooks once.
 - **Conflicts**: a conflict editor that shows each conflict's two sides (and the original, with zdiff3), named after the branches. Take one, both in either order, or write your own; deleted-versus-changed files too. Abort, skip or continue from the banner (merge, rebase, cherry-pick, revert, `git am`).
 - **Undo**: the toolbar's Undo takes back Burl's last action: commits, amends, checkouts, resets, merges, rebases, cherry-picks, reverts, squash/drop/reword/move, new/deleted/renamed branches, tags, stashes, and discarded or restored files. **Undo History** (the reflog) goes back to any earlier point.
 - **History**: file history across renames, blame (and blame before a change), restore a file from any commit, browse every file at a commit, search all history by message, author, file or changed code, interactive rebase (pick, reword, squash, fixup, edit, drop, reorder), bisect with Good/Bad/Skip in a banner.
@@ -31,7 +31,7 @@ Burl needs git: on macOS the Command Line Tools (`xcode-select --install`) or Ho
 - **Big repositories**: worktrees (create, open, remove), submodules (status, update, open), Git LFS (patterns, pull, track/untrack, a warning when git-lfs is missing).
 - **The app**: tabs, a repository library with groups and folder scanning, a command palette, a built-in terminal per repository, open in your editor or IDE, ten themes and your own, Git settings (identity, per-repository identity, signing, defaults), keyboard shortcuts for everything, each one yours to change in Settings.
 
-Nothing leaves your computer except what git sends to your remotes, the hosting services' APIs for accounts you sign in to, Gravatar lookups when allowed, and the update check. There are no analytics.
+Nothing leaves your computer except what git sends to your remotes, the hosting services' APIs for accounts you sign in to (avatars, pull requests, issues, and the list of your repositories when you clone), Gravatar lookups when allowed, and the update check. There are no analytics.
 
 ## Build
 
@@ -55,7 +55,7 @@ macOS only:
 
 ```sh
 make install    # build Burl.app and put it in /Applications (quits and reopens Burl)
-make probe      # checks in a hidden WebKit view (column highlights, dragging); needs swiftc
+make probe      # checks in a hidden WebKit view (column highlights, dragging, motion, the keyboard, Repositories and Radar); needs swiftc
 make dist       # a Developer ID-signed, notarized DMG made on this Mac
 ```
 

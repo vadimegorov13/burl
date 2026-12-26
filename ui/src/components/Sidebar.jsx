@@ -3,7 +3,9 @@ import { buildTree } from '../lib/refs.js';
 import { relativeTime } from '../lib/format.js';
 import { app, popupMenu } from '../api.js';
 import { ui } from '../ui.js';
-import { Icon } from './common.jsx';
+import { FoldArrow, Icon, MidName } from './common.jsx';
+import KeyList from './KeyList.jsx';
+import { inBrackets } from '../platform.js';
 
 // Branches, remote branches and tags are dragged with the pointer engine that
 // RepoView installs (lib/pointerDrag.js): rows carry their keys in data-drag /
@@ -14,8 +16,8 @@ export const refKeys = (key) => ({ 'data-drag': key, 'data-drop': key });
 function Section({ id, title, icon, count, collapsed, onToggle, extra, children, drop }) {
   return (
     <div className="sb-section">
-      <div className="sb-head" onClick={() => onToggle(id)} data-drop={drop} data-spring={collapsed ? `section:${id}` : undefined}>
-        <Icon name={collapsed ? 'chevronRight' : 'chevronDown'} size={12} className="sb-caret" />
+      <div className="sb-head" role="treeitem" aria-level={1} aria-expanded={!collapsed} data-key={`section:${id}`} data-name={title} aria-label={`${title}, ${count}`} onClick={() => onToggle(id)} data-drop={drop} data-spring={collapsed ? `section:${id}` : undefined}>
+        <FoldArrow open={!collapsed} className="sb-caret" />
         <Icon name={icon} size={14} />
         <span className="sb-title">{title}</span>
         <span className="sb-count">{count}</span>
@@ -42,13 +44,17 @@ function Tree({ node, depth, folded, toggleFold, keyPrefix, renderItem, forceOpe
           <React.Fragment key={key}>
             <div
               className="sb-item sb-folder"
+              role="treeitem"
+              aria-level={depth + 2}
+              aria-expanded={!isFolded}
+              data-key={key}
               style={{ paddingLeft: 10 + depth * 14 }}
               onClick={() => toggleFold(key)}
               onContextMenu={onFolderMenu ? (e) => onFolderMenu(e, f, depth) : undefined}
               data-drop={folderDrop ? `folder:${f.path}` : undefined}
               data-spring={isFolded ? `fold:${key}` : undefined}
             >
-              <Icon name={isFolded ? 'chevronRight' : 'chevronDown'} size={11} className="sb-caret" />
+              <FoldArrow open={!isFolded} size={11} className="sb-caret" />
               <Icon name="folder" size={13} />
               <span className="sb-name">{f.name}</span>
             </div>
@@ -119,7 +125,7 @@ export default function Sidebar({ width, snap, actions, selection, onSelectCommi
   const refState = (full) => ({ hidden: gf.hide.includes(full), solo: gf.solo.includes(full), dim: gf.hide.includes(full) || (soloing && !gf.solo.includes(full)) });
   const eye = (full, isHead) => {
     const st = refState(full);
-    if (isHead) return null;
+    if (isHead) return <span className="sb-eye-space" />; // so the counts line up in every row
     return (
       <button
         className={`sb-eye${st.hidden || st.solo ? ' on' : ''}`}
@@ -144,9 +150,16 @@ export default function Sidebar({ width, snap, actions, selection, onSelectCommi
     return (
       <div
         key={b.name}
+        role="treeitem"
+        aria-level={depth + 2}
+        aria-selected={selHash === b.hash}
+        aria-label={[b.name, b.isHead && 'checked out', b.behind > 0 && `${b.behind} to pull`, b.ahead > 0 && `${b.ahead} to push`].filter(Boolean).join(', ')}
+        data-key={`l:${b.name}`}
+        data-name={leaf}
+        data-enter="dbl"
         className={`sb-item${b.isHead ? ' head' : ''}${selHash === b.hash ? ' selected' : ''}${refState(`refs/heads/${b.name}`).dim ? ' ref-dim' : ''}`}
         style={{ paddingLeft: 10 + depth * 14 }}
-        title={b.upstream ? `${b.name} → ${b.upstream}` : b.name}
+        title={`${b.upstream ? `${b.name} → ${b.upstream}` : b.name}${b.isHead ? '\nChecked out now' : '\nDouble-click to switch'}`}
         onClick={() => onSelectCommit(b.hash)}
         onDoubleClick={() => actions.checkout(pill)}
         onContextMenu={(e) => {
@@ -157,7 +170,7 @@ export default function Sidebar({ width, snap, actions, selection, onSelectCommi
       >
         <LaneDot color={colorOf(b.hash)} head={b.isHead} />
         <span className="sb-name" style={b.isHead && colorOf(b.hash) ? { color: colorOf(b.hash) } : undefined}>
-          {leaf}
+          <MidName text={leaf} />
         </span>
         {b.gone && <span className="sb-gone" title="Upstream branch was deleted">gone</span>}
         {(b.ahead > 0 || b.behind > 0) && (
@@ -186,9 +199,15 @@ export default function Sidebar({ width, snap, actions, selection, onSelectCommi
     return (
       <div
         key={r.name}
+        role="treeitem"
+        aria-level={depth + 2}
+        aria-selected={selHash === r.hash}
+        data-key={`r:${r.name}`}
+        data-name={leaf}
+        data-enter="dbl"
         className={`sb-item${selHash === r.hash ? ' selected' : ''}${refState(`refs/remotes/${r.name}`).dim ? ' ref-dim' : ''}`}
         style={{ paddingLeft: 10 + depth * 14 }}
-        title={r.name}
+        title={`${r.name}\nDouble-click to switch`}
         onClick={() => onSelectCommit(r.hash)}
         onDoubleClick={() => actions.checkout(pill)}
         onContextMenu={(e) => {
@@ -198,7 +217,9 @@ export default function Sidebar({ width, snap, actions, selection, onSelectCommi
         {...refKeys(`remote:${r.name}`)}
       >
         <LaneDot color={colorOf(r.hash)} />
-        <span className="sb-name">{leaf}</span>
+        <span className="sb-name">
+          <MidName text={leaf} />
+        </span>
         {eye(`refs/remotes/${r.name}`, false)}
       </div>
     );
@@ -217,18 +238,18 @@ export default function Sidebar({ width, snap, actions, selection, onSelectCommi
   };
 
   return (
-    <div className="sidebar" style={{ width }}>
+    <div className="sidebar">
       <div className="sb-filter">
         <Icon name="search" size={13} />
-        <input value={filter} placeholder="Filter branches, tags, stashes" spellCheck={false} onChange={(e) => setFilter(e.target.value)} />
+        <input value={filter} placeholder="Filter branches, tags, stashes" aria-label="Filter branches, tags and stashes" spellCheck={false} onChange={(e) => setFilter(e.target.value)} />
         {filter && (
-          <button className="icon-btn" onClick={() => setFilter('')}>
+          <button className="icon-btn" title="Clear the filter" onClick={() => setFilter('')}>
             <Icon name="x" size={11} />
           </button>
         )}
       </div>
-      <div className="sb-scroll">
-        <Section id="local" title="Local" icon="laptop" count={locals.length} collapsed={collapsed.has('local')} onToggle={toggle} drop="section:local">
+      <KeyList className="sb-scroll" role="tree" label="Branches, tags and stashes">
+        <Section id="local" title="Local" icon="laptop" count={locals.length} collapsed={collapsed.has('local')} onToggle={toggle} drop="section:local" extra={<button className="icon-btn" title={`New branch${inBrackets('⌘B')}`} onClick={() => actions.createBranch()}><Icon name="plus" size={13} /></button>}>
           {locals.length === 0 && <div className="sb-empty">{q ? 'No matches' : 'No branches yet. Make a commit first.'}</div>}
           <Tree node={localTree} depth={0} folded={folded} toggleFold={toggleFold} keyPrefix="local" renderItem={renderLocal} forceOpen={!!q} folderDrop />
         </Section>
@@ -260,6 +281,10 @@ export default function Sidebar({ width, snap, actions, selection, onSelectCommi
               <React.Fragment key={name}>
                 <div
                   className="sb-item sb-folder"
+                  role="treeitem"
+                  aria-level={2}
+                  aria-expanded={!isFolded}
+                  data-key={key}
                   style={{ paddingLeft: 10 }}
                   onClick={() => toggleFold(key)}
                   onContextMenu={(e) => {
@@ -269,7 +294,7 @@ export default function Sidebar({ width, snap, actions, selection, onSelectCommi
                   data-drop={`remote-host:${name}`}
                   data-spring={isFolded ? `fold:${key}` : undefined}
                 >
-                  <Icon name={isFolded ? 'chevronRight' : 'chevronDown'} size={11} className="sb-caret" />
+                  <FoldArrow open={!isFolded} size={11} className="sb-caret" />
                   <Icon name="cloud" size={13} />
                   <span className="sb-name">{name}</span>
                 </div>
@@ -295,6 +320,10 @@ export default function Sidebar({ width, snap, actions, selection, onSelectCommi
             return (
               <div
                 key={t.name}
+                role="treeitem"
+                aria-level={2}
+                aria-selected={selHash === t.hash}
+                data-key={`t:${t.name}`}
                 className={`sb-item${selHash === t.hash ? ' selected' : ''}`}
                 style={{ paddingLeft: 10 }}
                 onClick={() => onSelectCommit(t.hash)}
@@ -306,7 +335,9 @@ export default function Sidebar({ width, snap, actions, selection, onSelectCommi
                 {...refKeys(`tag:${t.name}`)}
               >
                 <LaneDot color={colorOf(t.hash)} />
-                <span className="sb-name">{t.name}</span>
+                <span className="sb-name">
+                  <MidName text={t.name} />
+                </span>
               </div>
             );
           })}
@@ -316,6 +347,10 @@ export default function Sidebar({ width, snap, actions, selection, onSelectCommi
           {stashes.map((s) => (
             <div
               key={s.ref}
+              role="treeitem"
+              aria-level={2}
+              aria-selected={selHash === s.hash}
+              data-key={s.hash}
               className={`sb-item sb-stash${selHash === s.hash ? ' selected' : ''}`}
               style={{ paddingLeft: 10 }}
               title={`${s.subject}\n${relativeTime(s.time)}\nDouble-click to apply`}
@@ -350,6 +385,10 @@ export default function Sidebar({ width, snap, actions, selection, onSelectCommi
           {worktrees.map((w) => (
             <div
               key={w.path}
+              role="treeitem"
+              aria-level={2}
+              data-key={w.path}
+              data-enter="dbl"
               className="sb-item"
               style={{ paddingLeft: 10 }}
               title={`${w.path}\nDouble-click to open`}
@@ -383,6 +422,10 @@ export default function Sidebar({ width, snap, actions, selection, onSelectCommi
             {subs.map((m) => (
               <div
                 key={m.path}
+                role="treeitem"
+                aria-level={2}
+                data-key={m.path}
+                data-enter="dbl"
                 className="sb-item"
                 style={{ paddingLeft: 10 }}
                 title={`${m.path}\n${m.url || ''}\n${m.state === 'changed' ? 'Checked out at a different commit than the one recorded' : m.state === 'uninitialized' ? 'Not downloaded yet' : ''}`}
@@ -422,6 +465,9 @@ export default function Sidebar({ width, snap, actions, selection, onSelectCommi
             {lfs.patterns.map((p) => (
               <div
                 key={p}
+                role="treeitem"
+                aria-level={2}
+                data-key={p}
                 className="sb-item"
                 style={{ paddingLeft: 10 }}
                 title={`Files matching ${p} are stored with Git LFS`}
@@ -437,7 +483,7 @@ export default function Sidebar({ width, snap, actions, selection, onSelectCommi
             ))}
           </Section>
         )}
-      </div>
+      </KeyList>
     </div>
   );
 }

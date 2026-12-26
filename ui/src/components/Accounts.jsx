@@ -45,7 +45,7 @@ const SCOPE_EFFECT = {
   write_repository: 'git can’t push with it',
 };
 
-function AccountCard({ a, group, several, onRemove, onUseForGit }) {
+function AccountCard({ a, group, several, onRemove, onReplace, onUseForGit }) {
   const missing = a.missingScopes || [];
   return (
     <div className="acct-card">
@@ -68,7 +68,7 @@ function AccountCard({ a, group, several, onRemove, onUseForGit }) {
         </button>
       </div>
       {missing.length > 0 && (
-        <div className="help-box">
+        <div className="help-box warn" role="alert">
           <Icon name="alert" size={16} />
           <div>
             This token is missing{' '}
@@ -78,7 +78,12 @@ function AccountCard({ a, group, several, onRemove, onUseForGit }) {
                 <code>{s}</code>
               </React.Fragment>
             ))}
-            , so {missing.map((s) => SCOPE_EFFECT[s] || `it can’t do everything Burl needs`).join(', and ')}. Add the account again with a token that has it.
+            , so {missing.map((s) => SCOPE_EFFECT[s] || `it can’t do everything Burl needs`).join(', and ')}.
+            <div className="help-actions">
+              <button className="btn btn-sm" onClick={onReplace}>
+                <Icon name="external" size={12} /> Replace the token…
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -90,7 +95,7 @@ function AccountCard({ a, group, several, onRemove, onUseForGit }) {
             {a.org ? ` (${a.org})` : ''} with this login, without password prompts. Off: git uses your other saved logins or asks.
           </div>
         </div>
-        <Toggle checked={a.useForGit} onChange={onUseForGit} />
+        <Toggle label="Use this account for git" checked={a.useForGit} onChange={onUseForGit} />
       </div>
     </div>
   );
@@ -118,18 +123,27 @@ function DeviceCode({ flow, onCancel }) {
   );
 }
 
-function AddAccount({ accounts, onAdded, onCancel }) {
-  const [kind, setKind] = useState('github');
-  const [host, setHost] = useState(KINDS[0].host);
-  const [org, setOrg] = useState('');
-  const [email, setEmail] = useState('');
+/** replacing: the account whose token is being replaced. A token for the same login takes its place and keeps its settings. */
+function AddAccount({ accounts, replacing = null, onAdded, onCancel }) {
+  const [kind, setKind] = useState(replacing ? replacing.kind : 'github');
+  const [host, setHost] = useState(replacing ? replacing.gitHost || replacing.host : KINDS[0].host);
+  const [org, setOrg] = useState((replacing && replacing.org) || '');
+  const [email, setEmail] = useState((replacing && replacing.email) || '');
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState(null);
   const [detected, setDetected] = useState(null);
   const [flow, setFlow] = useState(null);
   const flowRef = useRef(null);
+  const tokenRef = useRef(null);
   const info = kindInfo(kind);
+
+  // the form is under the accounts: bring it into view, ready for the token
+  useEffect(() => {
+    if (!replacing) return;
+    tokenRef.current.closest('.acct-add').scrollIntoView({ block: 'nearest' });
+    tokenRef.current.focus({ preventScroll: true });
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     app.accountsDetect().then(setDetected).catch(() => setDetected([]));
@@ -208,31 +222,35 @@ function AddAccount({ accounts, onAdded, onCancel }) {
   return (
     <div className="acct-add">
       <div className="acct-add-head">
-        <b>Add an account</b>
+        <b>{replacing ? `Replace the token for ${replacing.login}` : 'Add an account'}</b>
         {onCancel && (
           <button className="link-btn" onClick={onCancel}>
             Cancel
           </button>
         )}
       </div>
-      <Row label="Where" hint="The service the account is on.">
-        <Select value={kind} width={260} onChange={pickKind} options={KINDS.map((k) => ({ value: k.id, label: k.label, icon: k.icon }))} />
-      </Row>
-      {info.hostField && (
-        <Row label="Server" hint={info.hostHint}>
-          <input className="acct-input" value={host} spellCheck={false} autoCapitalize="off" placeholder={info.host} onChange={(e) => setHost(e.target.value)} />
-        </Row>
-      )}
-      {info.org && (
-        <Row label="Organization" hint="The name after dev.azure.com/ in your organization’s address.">
-          <div className="acct-prefix">
-            <span>dev.azure.com/</span>
-            <input value={org} spellCheck={false} autoCapitalize="off" placeholder="your-organization" onChange={(e) => setOrg(e.target.value)} />
-          </div>
-        </Row>
+      {!replacing && (
+        <>
+          <Row label="Where" hint="The service the account is on.">
+            <Select value={kind} width={240} onChange={pickKind} options={KINDS.map((k) => ({ value: k.id, label: k.label, icon: k.icon }))} />
+          </Row>
+          {info.hostField && (
+            <Row label="Server" hint={info.hostHint}>
+              <input className="acct-input" aria-label="Server" value={host} spellCheck={false} autoCapitalize="off" placeholder={info.host} onChange={(e) => setHost(e.target.value)} />
+            </Row>
+          )}
+          {info.org && (
+            <Row label="Organization" hint="The name after dev.azure.com/ in your organization’s address.">
+              <div className="acct-prefix">
+                <span>dev.azure.com/</span>
+                <input aria-label="Organization" value={org} spellCheck={false} autoCapitalize="off" placeholder="your-organization" onChange={(e) => setOrg(e.target.value)} />
+              </div>
+            </Row>
+          )}
+        </>
       )}
 
-      {(offers.length > 0 || canDevice) && (
+      {!replacing && (offers.length > 0 || canDevice) && (
         <div className="acct-quick">
           {offers.map((o) => (
             <button key={`${o.source}:${o.host}:${o.login}`} className="gh-continue" disabled={!!busy} onClick={() => run(`cli:${o.login}`, () => app.accountAdd({ kind, host: o.host, method: o.source, login: o.login }))}>
@@ -280,11 +298,11 @@ function AddAccount({ accounts, onAdded, onCancel }) {
               if (ready && !busy) run('token', () => app.accountAdd({ kind, host: h, method: 'token', token, email, org }));
             }}
           >
-            {info.email && <input type="email" value={email} placeholder="Your Atlassian account’s email" spellCheck={false} autoCapitalize="off" onChange={(e) => setEmail(e.target.value)} />}
+            {info.email && <input type="email" aria-label="Email" value={email} placeholder="Your Atlassian account’s email" spellCheck={false} autoCapitalize="off" onChange={(e) => setEmail(e.target.value)} />}
             <div className="acct-token-row">
-              <input type="password" value={token} placeholder={TOKEN_PLACEHOLDER[kind]} spellCheck={false} onChange={(e) => setToken(e.target.value)} />
+              <input ref={tokenRef} type="password" aria-label="Access token" value={token} placeholder={TOKEN_PLACEHOLDER[kind]} spellCheck={false} onChange={(e) => setToken(e.target.value)} />
               <button className="btn primary" disabled={!ready || !!busy} type="submit">
-                {busy === 'token' ? 'Checking…' : 'Add'}
+                {busy === 'token' ? 'Checking…' : replacing ? 'Replace' : 'Add'}
               </button>
             </div>
           </form>
@@ -342,7 +360,7 @@ export default function AccountsSettings({ accounts, onChanged }) {
             <Row label={`For git on ${g.label}`} hint="Signs in when a repository’s address doesn’t name an account. With “Ask each time”, Burl shows a choice when git needs a login.">
               <Select
                 value={(g.accounts.find((a) => a.defaultForHost) || {}).id || '__ask'}
-                width={220}
+                width={240}
                 onChange={(v) => setDefault(g, v)}
                 options={[
                   ...g.accounts.map((a) => ({ value: a.id, label: a.login, img: a.avatarUrl || undefined, icon: a.avatarUrl ? undefined : kindInfo(a.kind).icon })),
@@ -358,6 +376,11 @@ export default function AccountsSettings({ accounts, onChanged }) {
               group={g.label}
               several={g.accounts.length > 1}
               onRemove={() => remove(a)}
+              onReplace={() => {
+                setAdding(a);
+                const page = tokenUrl(a.kind, a.gitHost || a.host, a.org);
+                if (page) app.openExternal(page);
+              }}
               onUseForGit={(on) => act(() => app.accountUpdate(a.id, { useForGit: on }))}
             />
           ))}
@@ -370,11 +393,13 @@ export default function AccountsSettings({ accounts, onChanged }) {
       )}
       {adding || list.length === 0 ? (
         <AddAccount
+          key={adding && adding.id ? adding.id : 'new'}
           accounts={accounts}
+          replacing={adding && adding.id ? adding : null}
           onAdded={(a) => {
             setAdding(false);
             onChanged();
-            if (a && a.login) ui.toast(`Added ${a.login} on ${a.site}`, { kind: 'success' });
+            if (a && a.login) ui.toast(`${adding && adding.id === a.id ? 'Replaced the token for' : 'Added'} ${a.login} on ${a.site}`, { kind: 'success' });
           }}
           onCancel={list.length ? () => setAdding(false) : null}
         />

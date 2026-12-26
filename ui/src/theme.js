@@ -33,6 +33,16 @@ const ratio = (a, b) => {
 // Dark or white text, whichever reads better on c.
 const contrastText = (c) => (ratio('#0b0d12', c) >= ratio('#ffffff', c) ? '#0b0d12' : '#ffffff');
 
+// c moved toward `to` just until it reads on every one of the backgrounds (4.5:1 is
+// WCAG AA; a little more leaves room for rounding).
+function readable(c, to, grounds, target = 4.6) {
+  for (let t = 0; t < 1; t += 0.02) {
+    const m = mix(c, to, t);
+    if (grounds.every((g) => ratio(m, g) >= target)) return m;
+  }
+  return to;
+}
+
 // ---------------------------------------------------------------- palettes
 
 const DARK_LANES = ['#3aa8f0', '#a77bf3', '#ec6a9e', '#f39a4c', '#e8c547', '#5cc97f', '#3cc9c9', '#ef6767', '#7d8ef7', '#bcd453'];
@@ -142,27 +152,39 @@ export function derive(seed, accentOverride) {
   const lanes = seed.lanes || (dark ? DARK_LANES : LIGHT_LANES);
   const deep = o.deep || (dark ? mix(bg, '#000000', 0.24) : mix(bg, '#000000', 0.04));
 
+  const raised = o.surface2 || mix(surface, toward, dark ? 0.045 : 0.035);
+  const pop = o.pop || (dark ? mix(surface, '#ffffff', 0.07) : '#ffffff');
+  const grounds = [bg, deep, surface, raised, pop];
+  // A status colour as words: the colour itself is for dots, borders and tints. Labels sit on a tint of it.
+  const words = (c) => readable(c, toward, [bg, surface, raised, mix(surface, c, 0.18)]);
+
   const v = {
     '--bg': bg,
     '--bg-deep': deep,
     '--bg-elev': surface,
-    '--bg-elev2': o.surface2 || mix(surface, toward, dark ? 0.045 : 0.035),
+    '--bg-elev2': raised,
     '--bg-hover': o.hover || mix(surface, toward, dark ? 0.06 : 0.045),
     '--bg-active': o.active || mix(mix(surface, toward, dark ? 0.09 : 0.06), accent, 0.08),
     '--bg-chip': o.chip || mix(surface, toward, dark ? 0.1 : 0.07),
     '--bg-input': o.input || (dark ? mix(bg, '#000000', 0.12) : '#ffffff'),
-    '--bg-pop': o.pop || (dark ? mix(surface, '#ffffff', 0.07) : '#ffffff'),
+    '--bg-pop': pop,
     '--border-pop': o.popBorder || (dark ? mix(surface, '#ffffff', 0.16) : mix(surface, '#000000', 0.14)),
     '--border': o.border || mix(bg, toward, dark ? 0.075 : 0.1),
     '--border-strong': o.borderStrong || mix(bg, toward, dark ? 0.14 : 0.18),
     '--text': text,
     '--text-dim': o.dim || mix(text, bg, dark ? 0.33 : 0.3),
-    '--text-faint': o.faint || mix(text, bg, dark ? 0.58 : 0.52),
+    '--text-faint': readable(o.faint || mix(text, bg, dark ? 0.58 : 0.52), text, grounds),
     '--accent': accent,
     '--accent-strong': mix(accent, dark ? '#000000' : '#000000', 0.12),
     '--accent-text': contrastText(accent),
     '--blue': status.blue,
     '--danger': status.danger,
+    '--error-text': words(status.danger),
+    '--warn-text': words(status.warn),
+    '--add-text': words(status.add),
+    '--del-text': words(status.del),
+    '--mod-text': words(status.mod),
+    '--ren-text': words(status.ren),
     '--danger-text': contrastText(status.danger),
     '--warn': status.warn,
     '--add': status.add,

@@ -25,6 +25,9 @@ let lastPointer = { x: 200, y: 200 };
 window.addEventListener('mousedown', (e) => (lastPointer = { x: e.clientX, y: e.clientY }), true);
 window.addEventListener('contextmenu', (e) => (lastPointer = { x: e.clientX, y: e.clientY }), true);
 
+/** Where a menu would open now: remember it before waiting for something, in case the pointer moves on. */
+export const pointer = () => ({ ...lastPointer });
+
 export function popupMenu(items, anchor) {
   const a = anchor && anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : anchor;
   return ui.menu(items, a || { ...lastPointer });

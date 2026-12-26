@@ -46,7 +46,7 @@ pub fn device(host: &str) -> Option<Endpoints> {
     })
 }
 
-const HEADERS: [(&str, &str); 2] = [("Accept", "application/vnd.github+json"), ("X-GitHub-Api-Version", "2022-11-28")];
+pub(super) const HEADERS: [(&str, &str); 2] = [("Accept", "application/vnd.github+json"), ("X-GitHub-Api-Version", "2022-11-28")];
 
 pub fn validate(host: &str, token: &str) -> Result<Profile, ApiError> {
     let r = http::get(&format!("{}/user", api_base(host)), Auth::Bearer(token), &HEADERS)?;

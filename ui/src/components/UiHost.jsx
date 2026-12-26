@@ -1,9 +1,16 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { subscribe, closeModal, closeMenu, dismissToast } from '../ui.js';
-import { Popover, MenuList } from './Dropdown.jsx';
-import { app } from '../api.js';
-import { Icon, Spinner } from './common.jsx';
-import { remembersIt } from '../platform.js';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { subscribe, closeModal, closeMenu } from '../ui.js';
+import { Popover, MenuList, Highlight } from './Dropdown.jsx';
+import { app, bus } from '../api.js';
+import { FoldArrow, Icon, Spinner } from './common.jsx';
+import Toasts from './Toasts.jsx';
+import KeyList from './KeyList.jsx';
+import { isLinux, isMac, isWindows, remembersIt } from '../platform.js';
+import { useDialog } from '../lib/dialogs.js';
+import { useFieldList } from '../lib/fieldList.js';
+import { looksLikeRepo, repoNameOf } from '../lib/names.js';
+import { rankGroups } from '../lib/rank.js';
+import { describePrompt, hostOf, sshAddCommand, tokenPage } from '../lib/signin.js';
 import { AccountChoice } from './Accounts.jsx';
 
 function useAutofocus() {
@@ -16,21 +23,15 @@ function useAutofocus() {
 }
 
 export function ModalShell({ title, children, footer, onCancel, wide, size, className = '' }) {
-  useEffect(() => {
-    const onKey = (e) => {
-      if (e.key === 'Escape' && !document.querySelector('.popover')) {
-        e.preventDefault();
-        e.stopPropagation();
-        onCancel();
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [onCancel]);
+  const d = useDialog(onCancel);
   return (
-    <div className="modal-backdrop">
-      <div className={`modal${wide ? ' wide' : ''}${size ? ` ${size}` : ''} ${className}`} role="dialog" aria-modal="true">
-        {title && <div className="modal-title">{title}</div>}
+    <div className="modal-backdrop bare">
+      <div className={`modal${wide ? ' wide' : ''}${size ? ` ${size}` : ''} ${className}`} {...d.props}>
+        {title && (
+          <div className="modal-title" id={d.titleId} role="heading" aria-level={1}>
+            {title}
+          </div>
+        )}
         <div className="modal-body">{children}</div>
         {footer && <div className="modal-footer">{footer}</div>}
       </div>
@@ -38,71 +39,134 @@ export function ModalShell({ title, children, footer, onCancel, wide, size, clas
   );
 }
 
+/**
+ * Fields: { name, label, type?, value?, placeholder?, required?, validate?(value, values), from?(values), browse? }.
+ * `validate` says why a value can't be used, or null. `from` follows the other fields until it's edited.
+ * `browse` is { title, join(folder, values) }: a folder picker beside the field. `message` can follow the values too.
+ * type 'pick' is a list to tick: options [{ value, label, detail }], and its value is the ticked ones.
+ */
+/** A list to tick, with a filter once it's long. */
+function PickField({ label, options, value, onChange }) {
+  const [q, setQ] = useState('');
+  const on = new Set(value);
+  const query = q.trim().toLowerCase();
+  const list = options.filter((o) => !query || `${o.label} ${o.detail || ''}`.toLowerCase().includes(query));
+  const flip = (v) => onChange(on.has(v) ? value.filter((x) => x !== v) : [...value, v]);
+  return (
+    <div className="field">
+      <span>
+        {label}
+        {value.length > 0 && ` · ${value.length} ticked`}
+      </span>
+      <div className="cl-box">
+        {options.length > 8 && (
+          <div className="sb-filter cl-find">
+            <Icon name="search" size={13} />
+            <input value={q} placeholder="Filter" aria-label={`Filter ${label.toLowerCase()}`} spellCheck={false} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && e.preventDefault()} />
+          </div>
+        )}
+        <KeyList className="pick-list" label={label} aria-multiselectable="true">
+          {list.map((o) => (
+            <div key={o.value} role="option" aria-selected={on.has(o.value)} data-key={o.value} data-name={o.label} className="pick-row" title={o.detail} onClick={() => flip(o.value)}>
+              <input type="checkbox" tabIndex={-1} aria-hidden="true" checked={on.has(o.value)} readOnly />
+              <b>{o.label}</b>
+              <span className="scan-rel">{o.detail}</span>
+            </div>
+          ))}
+          {!list.length && <p className="cl-note">None match.</p>}
+        </KeyList>
+      </div>
+    </div>
+  );
+}
+
+/** Keeps the end of a long path in view (the part that changes), except while you type in it. */
+const showEnd = (el) => {
+  if (el && el !== document.activeElement) el.scrollLeft = el.scrollWidth;
+};
+
 function PromptModal({ m }) {
-  const [values, setValues] = useState(() => Object.fromEntries((m.fields || []).map((f) => [f.name, f.value ?? (f.type === 'checkbox' ? false : '')])));
+  const fields = m.fields || [];
+  const [typed, setTyped] = useState(() => Object.fromEntries(fields.filter((f) => !f.from).map((f) => [f.name, f.value ?? (f.type === 'checkbox' ? false : f.type === 'pick' ? [] : '')])));
+  const values = { ...typed };
+  for (const f of fields) if (f.from && typed[f.name] == null) values[f.name] = f.from(typed);
+  const put = (name, v) => setTyped((t) => ({ ...t, [name]: v }));
   const firstRef = useAutofocus();
   const cancel = () => closeModal(m.id, null);
+  const problems = Object.fromEntries(fields.map((f) => [f.name, f.validate ? f.validate(values[f.name], values) : null]));
+  const ready = fields.every((f) => !problems[f.name] && !(f.required && !String(values[f.name]).trim()));
   const submit = (e) => {
     e && e.preventDefault();
-    closeModal(m.id, values);
+    if (ready) closeModal(m.id, values);
   };
-  const fields = m.fields || [];
   let focusIdx = fields.findIndex((f) => f.autofocus && f.type !== 'checkbox');
   if (focusIdx === -1) focusIdx = fields.findIndex((f) => f.type !== 'checkbox');
+  const message = typeof m.message === 'function' ? m.message(values) : m.message;
   return (
     <ModalShell
       title={m.title}
       onCancel={cancel}
+      wide={fields.some((f) => f.browse)}
       footer={
         <>
           <button className="btn" onClick={cancel}>Cancel</button>
-          <button className={`btn ${m.danger ? 'danger' : 'primary'}`} onClick={submit}>{m.confirmLabel || 'OK'}</button>
+          <button className={`btn ${m.danger ? 'danger' : 'primary'}`} disabled={!ready} onClick={submit}>{m.confirmLabel || 'OK'}</button>
         </>
       }
     >
-      {m.message && <p className="modal-message">{m.message}</p>}
+      {message && <p className="modal-message">{message}</p>}
       <form onSubmit={submit} className="form">
         {fields.map((f, i) => {
           if (f.type === 'checkbox') {
             return (
               <label key={f.name} className="check">
-                <input type="checkbox" checked={!!values[f.name]} onChange={(e) => setValues({ ...values, [f.name]: e.target.checked })} />
+                <input type="checkbox" checked={!!values[f.name]} onChange={(e) => put(f.name, e.target.checked)} />
                 {f.label}
               </label>
             );
           }
-          if (f.type === 'textarea') {
-            return (
-              <label key={f.name} className="field">
-                <span>{f.label}</span>
+          if (f.type === 'pick') return <PickField key={f.name} label={f.label} options={f.options} value={values[f.name]} onChange={(v) => put(f.name, v)} />;
+          const why = problems[f.name];
+          const own = {
+            id: `f${m.id}-${f.name}`,
+            ref: i === focusIdx ? firstRef : undefined,
+            value: values[f.name],
+            placeholder: f.placeholder || '',
+            'aria-invalid': why ? true : undefined,
+            'aria-describedby': why ? `f${m.id}-${f.name}-why` : undefined,
+            onChange: (e) => put(f.name, e.target.value),
+          };
+          return (
+            <div key={f.name} className="field">
+              <label htmlFor={own.id}>{f.label}</label>
+              {f.type === 'textarea' ? (
                 <textarea
-                  ref={i === focusIdx ? firstRef : undefined}
+                  {...own}
                   rows={f.rows || 4}
-                  value={values[f.name]}
-                  placeholder={f.placeholder || ''}
                   spellCheck={false}
-                  onChange={(e) => setValues({ ...values, [f.name]: e.target.value })}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) submit(e);
                   }}
                 />
-              </label>
-            );
-          }
-          return (
-            <label key={f.name} className="field">
-              <span>{f.label}</span>
-              <input
-                ref={i === focusIdx ? firstRef : undefined}
-                type={f.type || 'text'}
-                value={values[f.name]}
-                placeholder={f.placeholder || ''}
-                spellCheck={false}
-                autoCapitalize="off"
-                autoCorrect="off"
-                onChange={(e) => setValues({ ...values, [f.name]: e.target.value })}
-              />
-            </label>
+              ) : (
+                <div className="field-row">
+                  <input {...own} ref={(el) => { if (i === focusIdx) firstRef.current = el; if (f.browse) showEnd(el); }} type={f.type || 'text'} spellCheck={false} autoCapitalize="off" autoCorrect="off" />
+                  {f.browse && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={async () => {
+                        const d = await app.pickFolder({ title: f.browse.title, buttonLabel: 'Choose' });
+                        if (d) put(f.name, f.browse.join ? f.browse.join(d, values) : d);
+                      }}
+                    >
+                      Browse…
+                    </button>
+                  )}
+                </div>
+              )}
+              {why && <p id={`f${m.id}-${f.name}-why`} className="field-why">{why}</p>}
+            </div>
           );
         })}
         <button type="submit" hidden />
@@ -113,6 +177,7 @@ function PromptModal({ m }) {
 
 function ConfirmModal({ m }) {
   const btnRef = useAutofocus();
+  const careful = m.danger && !m.undoable; // Return doesn't do what can't be taken back
   const cancel = () => closeModal(m.id, false);
   return (
     <ModalShell
@@ -120,14 +185,28 @@ function ConfirmModal({ m }) {
       onCancel={cancel}
       footer={
         <>
-          <button className="btn" onClick={cancel}>Cancel</button>
-          <button ref={btnRef} className={`btn ${m.danger ? 'danger' : 'primary'}`} onClick={() => closeModal(m.id, true)}>
+          <button ref={careful ? btnRef : undefined} className="btn" onClick={cancel}>{m.cancelLabel || 'Cancel'}</button>
+          <button ref={careful ? undefined : btnRef} className={`btn ${m.danger ? 'danger' : 'primary'}`} onClick={() => closeModal(m.id, true)}>
             {m.confirmLabel || 'OK'}
           </button>
         </>
       }
     >
       {m.message && <p className="modal-message">{m.message}</p>}
+      {m.list && (
+        <ul className="modal-list">
+          {m.list.map((x, i) =>
+            x.more ? (
+              <li key={i} className="more">{x.more}</li>
+            ) : (
+              <li key={i}>
+                <span>{x.text}</span>
+                <small>{x.note}</small>
+              </li>
+            ),
+          )}
+        </ul>
+      )}
     </ModalShell>
   );
 }
@@ -154,9 +233,9 @@ function ChooseModal({ m }) {
       onCancel={cancel}
       footer={
         <>
-          <button className="btn" onClick={cancel}>Cancel</button>
+          {!m.noCancel && <button className="btn" onClick={cancel}>Cancel</button>}
           {m.choices.map((c) => (
-            <button key={c.id} className={`btn ${c.primary ? 'primary' : ''} ${c.danger ? 'danger' : ''}`} onClick={() => closeModal(m.id, c.id)}>
+            <button key={c.id} className={`btn ${c.primary ? 'primary' : ''} ${c.danger ? 'danger quiet' : ''}`} onClick={() => closeModal(m.id, c.id)}>
               {c.label}
             </button>
           ))}
@@ -168,21 +247,32 @@ function ChooseModal({ m }) {
   );
 }
 
-const TOKEN_URL = 'https://github.com/settings/tokens/new?scopes=repo,workflow&description=Burl%20Git%20client';
+/** Opens Settings at Accounts, once this dialog has gone. */
+function addAccount(id) {
+  closeModal(id, null);
+  bus.emit('open-settings', 'accounts');
+}
 
 function ErrorModal({ m }) {
   const [open, setOpen] = useState(false);
   const close = () => closeModal(m.id, null);
   const btnRef = useAutofocus();
+  const page = m.host ? tokenPage(m.host) : null;
+  const name = page ? page.name : m.host || 'The server';
   return (
     <ModalShell
       title={m.title}
       onCancel={close}
       wide
       footer={
-        <button ref={btnRef} className="btn primary" onClick={close}>
-          Close
-        </button>
+        m.canRetry ? (
+          <>
+            <button className="btn" onClick={close}>Close</button>
+            <button ref={btnRef} className="btn primary" onClick={() => closeModal(m.id, 'retry')}>Try again</button>
+          </>
+        ) : (
+          <button ref={btnRef} className="btn primary" onClick={close}>Close</button>
+        )
       }
     >
       <p className="modal-message error-text">{m.message}</p>
@@ -190,12 +280,19 @@ function ErrorModal({ m }) {
         <div className="help-box">
           <Icon name="key" size={16} />
           <div>
-            <b>The server didn’t accept your login.</b> Private repos over HTTPS need a <i>personal access token</i> in place of your
-            password. Create one, then try again: Burl asks for it, and {remembersIt()}
+            <b>{name} didn’t accept your login.</b>{' '}
+            {page
+              ? `${name} wants a personal access token here, not your account’s password. Add your account and Burl signs git in for you, or create a token and paste it when Burl asks. ${remembersIt()}`
+              : 'Check the username and password. Some servers want an access token instead of the password; you make one in your account’s settings there.'}
             <div className="help-actions">
-              <button className="btn btn-sm" onClick={() => app.openExternal(TOKEN_URL)}>
-                <Icon name="external" size={12} /> Create a GitHub token
+              <button className="btn btn-sm" onClick={() => addAccount(m.id)}>
+                <Icon name="user" size={12} /> Add account…
               </button>
+              {page && page.url && (
+                <button className="btn btn-sm" onClick={() => app.openExternal(page.url)}>
+                  <Icon name="external" size={12} /> Create a token
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -204,16 +301,16 @@ function ErrorModal({ m }) {
         <div className="help-box">
           <Icon name="key" size={16} />
           <div>
-            <b>Your SSH key wasn’t accepted.</b> Make sure the key is added to your account on the server and loaded in the agent:
-            <code className="help-code">ssh-add --apple-use-keychain ~/.ssh/id_ed25519</code>
-            You can also switch the remote to its HTTPS URL and use a token instead.
+            <b>{name} didn’t accept your SSH key.</b> Make sure the key is added to your account there and loaded on this computer:
+            <code className="help-code">{sshAddCommand({ isMac, isWindows, isLinux })}</code>
+            Or change the remote to its HTTPS address and sign in with a token instead.
           </div>
         </div>
       )}
       {m.details && (
         <>
           <button className="link-btn" onClick={() => setOpen((o) => !o)}>
-            <Icon name={open ? 'chevronDown' : 'chevronRight'} size={12} /> Git output
+            <FoldArrow open={open} /> Git output
           </button>
           {open && <pre className="error-details">{m.details}</pre>}
         </>
@@ -222,9 +319,51 @@ function ErrorModal({ m }) {
   );
 }
 
-function deriveName(url) {
-  const m = /([^/:]+?)(\.git)?\/?$/.exec(url.trim());
-  return m ? m[1] : '';
+const SHOWN = 60;
+
+/** The account's repositories, searched above the address. Picking one fills the address in. */
+function YourRepos({ onPick, picked }) {
+  const [got, setGot] = useState(null); // { repos, errors }
+  const [q, setQ] = useState('');
+  useEffect(() => {
+    let on = true;
+    app.accountRepos().then((r) => on && setGot(r), (e) => on && setGot({ repos: [], errors: [{ site: '', message: e.message }] }));
+    return () => {
+      on = false;
+    };
+  }, []);
+  const found = useMemo(() => {
+    const g = rankGroups([{ items: ((got && got.repos) || []).map((r) => ({ ...r, label: r.name, keywords: r.about })) }], q)[0];
+    return g ? g.found : [];
+  }, [got, q]);
+  const list = found.slice(0, SHOWN);
+  const f = useFieldList(list.length, (i) => onPick(list[i].it, true));
+  const several = got && new Set(got.repos.map((r) => r.site)).size > 1;
+  return (
+    <div className="field">
+      <label htmlFor="clone-find">Your repositories</label>
+      <div className="cl-box">
+        <div className="sb-filter cl-find">
+          <Icon name="search" size={13} />
+          <input id="clone-find" value={q} placeholder={got ? `Search ${got.repos.length}` : 'Search'} spellCheck={false} onChange={(e) => (setQ(e.target.value), f.setAt(0))} onKeyDown={f.onKeyDown} />
+          {!got && <Spinner size={12} />}
+        </div>
+        <KeyList className="cl-list" label="Your repositories" innerRef={f.listRef}>
+          {!got && <p className="cl-note">Asking your accounts…</p>}
+          {got && !list.length && <p className="cl-note">{q ? 'None match. You can paste an address below.' : 'No repositories to show.'}</p>}
+          {list.map(({ it, m: hit }, i) => (
+            <div key={it.url} data-key={it.url} data-name={it.name} role="option" aria-selected={it.url === picked} className={`rl-row cl-row${i === f.at ? ' on' : ''}`} title={it.about || it.name} onClick={() => (f.setAt(i), onPick(it))}>
+              <Icon name={it.url === picked ? 'check' : it.private ? 'lock' : 'box'} size={13} />
+              <span className="cl-name"><Highlight text={it.name} ranges={hit.ranges} /></span>
+              {several && <span className="dim cl-site">{it.site}</span>}
+            </div>
+          ))}
+          {found.length > SHOWN && <p className="cl-note">{found.length - SHOWN} more. Type to narrow them down.</p>}
+        </KeyList>
+      </div>
+      {got && got.errors.map((e, i) => <p key={i} className="field-why">{e.site ? `${e.site}: ` : ''}{e.message}</p>)}
+    </div>
+  );
 }
 
 function CloneModal({ m }) {
@@ -232,14 +371,21 @@ function CloneModal({ m }) {
   const [parent, setParent] = useState(m.defaultParent || '');
   const [name, setName] = useState('');
   const [nameTouched, setNameTouched] = useState(false);
-  const urlRef = useAutofocus();
+  const [copied, setCopied] = useState(null);
+  const urlRef = useRef(null);
+  const goRef = useRef(null);
   const cancel = () => closeModal(m.id, null);
-  const finalName = nameTouched ? name : deriveName(url);
+  const finalName = nameTouched ? name : repoNameOf(url);
   const ok = url.trim() && parent && finalName;
+  useEffect(() => {
+    if (!m.accounts) setTimeout(() => urlRef.current && urlRef.current.focus(), 30);
+    // Looked at once, when this opens, and only offered: never filled in by itself.
+    app.readClipboard().then((t) => looksLikeRepo(t) && setCopied(t.trim()), () => {});
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const submit = (e) => {
     e && e.preventDefault();
     if (!ok) return;
-    closeModal(m.id, { url: url.trim(), dest: `${parent.replace(/\/+$/, '')}/${finalName}`, name: finalName });
+    closeModal(m.id, { url: url.trim(), dest: `${parent.replace(/[/\\]+$/, '')}${m.sep || '/'}${finalName}`, name: finalName });
   };
   return (
     <ModalShell
@@ -249,19 +395,33 @@ function CloneModal({ m }) {
       footer={
         <>
           <button className="btn" onClick={cancel}>Cancel</button>
-          <button className="btn primary" disabled={!ok} onClick={submit}>Clone</button>
+          <button ref={goRef} className="btn primary" disabled={!ok} onClick={submit}>Clone</button>
         </>
       }
     >
       <form className="form" onSubmit={submit}>
-        <label className="field">
-          <span>Repository URL</span>
-          <input ref={urlRef} value={url} spellCheck={false} placeholder="https://github.com/you/private-repo.git" onChange={(e) => setUrl(e.target.value)} />
-        </label>
-        <label className="field">
-          <span>Where to put it</span>
+        {m.accounts && (
+          <YourRepos
+            picked={url.trim()}
+            onPick={(r, byKey) => {
+              setUrl(r.url);
+              if (byKey) setTimeout(() => goRef.current && goRef.current.focus(), 0); // Return again clones it
+            }}
+          />
+        )}
+        <div className="field">
+          <label htmlFor="clone-url">{m.accounts ? 'Or any repository’s address' : 'Repository address'}</label>
+          <input id="clone-url" ref={urlRef} value={url} spellCheck={false} autoCapitalize="off" placeholder="https://github.com/you/repo.git" onChange={(e) => setUrl(e.target.value)} />
+          {copied && copied !== url.trim() && (
+            <button type="button" className="link-btn inline cl-copied" onClick={() => setUrl(copied)}>
+              Use {copied} from the clipboard
+            </button>
+          )}
+        </div>
+        <div className="field">
+          <label htmlFor="clone-parent">Where to put it</label>
           <div className="field-row">
-            <input value={parent} spellCheck={false} onChange={(e) => setParent(e.target.value)} />
+            <input id="clone-parent" ref={(el) => showEnd(el)} value={parent} spellCheck={false} onChange={(e) => setParent(e.target.value)} />
             <button
               type="button"
               className="btn"
@@ -273,10 +433,11 @@ function CloneModal({ m }) {
               Browse…
             </button>
           </div>
-        </label>
-        <label className="field">
-          <span>Folder name</span>
+        </div>
+        <div className="field">
+          <label htmlFor="clone-name">Folder name</label>
           <input
+            id="clone-name"
             value={finalName}
             spellCheck={false}
             onChange={(e) => {
@@ -284,35 +445,17 @@ function CloneModal({ m }) {
               setName(e.target.value);
             }}
           />
-        </label>
-        <p className="hint">
-          Private repos work too. Burl uses your saved logins, and asks for a token or SSH passphrase if git needs one.
-        </p>
+        </div>
+        {!m.accounts && (
+          <p className="hint">
+            Private repositories work too: Burl uses your saved logins, and asks if git needs one.{' '}
+            <button type="button" className="link-btn inline" onClick={() => addAccount(m.id)}>Add an account</button> to pick from your own.
+          </p>
+        )}
         <button type="submit" hidden />
       </form>
     </ModalShell>
   );
-}
-
-function describePrompt(prompt) {
-  const p = prompt.trim();
-  let m;
-  if ((m = /^Username for '([^']+)'/i.exec(p))) return { title: `Sign in to ${hostOf(m[1])}`, label: 'Username', secret: false };
-  if ((m = /^Password for '([^']+)'/i.exec(p))) {
-    const host = hostOf(m[1]);
-    return { title: `Sign in to ${host}`, label: 'Password or personal access token', secret: true, token: /github\.com/.test(host) };
-  }
-  if ((m = /passphrase for (?:key )?'?([^':]+)'?/i.exec(p))) return { title: 'Unlock SSH key', label: `Passphrase for ${m[1].replace(/^.*\/\.ssh\//, '~/.ssh/')}`, secret: true };
-  if (/\(yes\/no/i.test(p)) return { title: 'Trust this server?', yesNo: true };
-  return { title: 'Git needs input', label: 'Answer', secret: /password|token|passphrase|pin/i.test(p) };
-}
-
-function hostOf(url) {
-  try {
-    return new URL(url).host.replace(/^[^@]*@/, '');
-  } catch {
-    return url;
-  }
 }
 
 // Several accounts could sign in: pick one (answered as "@account:<id>"), or type a login by hand.
@@ -331,7 +474,7 @@ function AskpassModal({ m }) {
 }
 
 function AskpassInput({ m }) {
-  const info = describePrompt(m.prompt);
+  const info = describePrompt(m.prompt, m.context || {});
   const [value, setValue] = useState('');
   const ref = useAutofocus();
   const cancel = () => closeModal(m.id, null);
@@ -367,18 +510,21 @@ function AskpassInput({ m }) {
         </>
       }
     >
+      {info.message && <p className="modal-message">{info.message}</p>}
       <form className="form" onSubmit={submit}>
         <label className="field">
           <span>{info.label}</span>
           <input ref={ref} type={info.secret ? 'password' : 'text'} value={value} spellCheck={false} autoCapitalize="off" onChange={(e) => setValue(e.target.value)} />
         </label>
-        {info.token && (
+        {info.page && (
           <p className="hint">
-            GitHub doesn’t accept account passwords here. Paste a personal access token instead.{' '}
-            <button type="button" className="link-btn inline" onClick={() => app.openExternal(TOKEN_URL)}>
-              Create one
-            </button>
-            . {remembersIt()}
+            {info.page.name} doesn’t take account passwords here.{' '}
+            {info.page.url && (
+              <>
+                <button type="button" className="link-btn inline" onClick={() => app.openExternal(info.page.url)}>Create a token</button>, then paste it.{' '}
+              </>
+            )}
+            {remembersIt()}
           </p>
         )}
         <button type="submit" hidden />
@@ -394,8 +540,6 @@ function CustomModal({ m }) {
 
 const MODALS = { prompt: PromptModal, confirm: ConfirmModal, choose: ChooseModal, error: ErrorModal, clone: CloneModal, askpass: AskpassModal, custom: CustomModal };
 
-const TOAST_ICON = { success: 'check', error: 'alert', warn: 'alert', info: 'commit' };
-
 export default function UiHost() {
   const [state, setState] = useState({ modals: [], toasts: [], menu: null });
   useEffect(() => subscribe(setState), []);
@@ -403,28 +547,15 @@ export default function UiHost() {
   const M = top ? MODALS[top.type] : null;
   return (
     <>
+      {/* one dimming behind them all: it stays put when one dialog follows another */}
+      <div className={`modal-dim${M ? ' on' : ''}`} />
       {M && <M key={top.id} m={top} />}
       {state.menu && (
         <Popover key={state.menu.id} anchor={state.menu.anchor} onClose={() => closeMenu(null)} className="menu-pop" minWidth={220}>
           <MenuList items={state.menu.items} onPick={(id) => closeMenu(id)} />
         </Popover>
       )}
-      <div className="toasts">
-        {state.toasts.map((t) => (
-          <div key={t.id} className={`toast ${t.kind}`}>
-            {t.kind === 'progress' ? <Spinner /> : <Icon name={TOAST_ICON[t.kind] || 'commit'} size={15} />}
-            <div className="toast-text">
-              <div>{t.message}</div>
-              {t.detail && <div className="toast-detail">{t.detail}</div>}
-            </div>
-            {t.kind !== 'progress' && (
-              <button className="icon-btn" onClick={() => dismissToast(t.id)}>
-                <Icon name="x" size={12} />
-              </button>
-            )}
-          </div>
-        ))}
-      </div>
+      <Toasts toasts={state.toasts} />
     </>
   );
 }

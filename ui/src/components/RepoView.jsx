@@ -1,12 +1,14 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { git, app, on, bus, popupMenu } from '../api.js';
 import { ui } from '../ui.js';
 import { createActions, journalFor, onJournal } from '../actions.js';
 import { setAvatars, takeUnrequested } from '../avatars.js';
 import { computeLayout } from '../lib/graphLayout.js';
 import { buildRefMap } from '../lib/refs.js';
-import { basename, shortHash, laneColor } from '../lib/format.js';
-import { Icon, Spinner } from './common.jsx';
+import { basename, shortHash, laneColor, whereAt } from '../lib/format.js';
+import { nextFile } from '../lib/fileList.js';
+import { pruneWork } from '../lib/conflictwork.js';
+import { Icon, MidName, Spinner } from './common.jsx';
 import { Popover, SearchList } from './Dropdown.jsx';
 import Frame, { sideWidthOf } from './Frame.jsx';
 import TerminalPanel, { useTerminals } from './TerminalPanel.jsx';
@@ -24,19 +26,20 @@ import CommitPanel from './CommitPanel.jsx';
 import { MultiPanel, ComparePanel } from './SelectionPanel.jsx';
 import DiffView from './DiffView.jsx';
 import { FileHistoryView, BlameView, TreeView } from './FileViews.jsx';
-import { keys, inBrackets } from '../platform.js';
+import { keys, inBrackets, isMac } from '../platform.js';
+import { TINT_MS, addFresh, newCommits } from '../lib/newCommits.js';
 
 const PAGE = 1500;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
-function TbButton({ icon, label, onClick, badge, busy, disabled, title }) {
+function TbButton({ icon, label, onClick, badge, busy, disabled, title, className = '' }) {
   return (
-    <button className="tb-btn" onClick={onClick} disabled={disabled} title={title || label}>
+    <button className={`tb-btn ${className}`} onClick={onClick} disabled={disabled} title={title || label}>
       <span className="tb-icon">
         {busy ? <Spinner size={16} /> : <Icon name={icon} size={18} />}
-        {badge ? <span className="tb-badge">{badge}</span> : null}
       </span>
       <span className="tb-label">{label}</span>
+      {badge ? <span className="tb-badge">{badge}</span> : null}
     </button>
   );
 }
@@ -55,7 +58,7 @@ function BranchPickerPanel({ snap, actions, close }) {
       items: locals.map((b) => ({
         id: `l:${b.name}`,
         label: b.name,
-        icon: b.isHead ? 'home' : wt.has(b.name) ? 'tree' : 'branch',
+        icon: b.isHead ? 'check' : wt.has(b.name) ? 'tree' : 'branch',
         iconClass: b.isHead ? 'accent' : wt.has(b.name) ? 'tree' : '',
         current: b.isHead,
         detail: ab(b),
@@ -67,7 +70,6 @@ function BranchPickerPanel({ snap, actions, close }) {
       id: 'remote',
       label: 'Remote branches',
       icon: 'cloud',
-      onlyWhenQuery: true,
       limit: 40,
       items: remotes.map((r) => ({ id: `r:${r.name}`, label: r.name, icon: 'cloud', ref: r })),
     },
@@ -120,9 +122,7 @@ export function chosenEditorFrom(settings, list) {
   return list.find((e) => e.id === settings.editor) || { id: settings.editor, name: 'Editor', short: 'Editor', icon: null };
 }
 
-function EditorButton({ root, settings, updateSettings }) {
-  const list = useEditorList();
-  const editor = chosenEditorFrom(settings, list);
+function EditorButton({ root, settings, updateSettings, editor }) {
   const btn = useRef(null);
 
   const choose = useCallback(
@@ -137,7 +137,8 @@ function EditorButton({ root, settings, updateSettings }) {
         { type: 'separator' },
         { id: '__other', label: 'Choose another app…', icon: 'folder' },
       ];
-      const id = await popupMenu(items, anchor || btn.current);
+      // folded into the » menu, the button has no place of its own: open at the pointer
+      const id = await popupMenu(items, anchor || (btn.current.offsetParent ? btn.current : null));
       if (!id) return;
       if (id === '__other') {
         const c = await app.chooseEditorApp();
@@ -164,7 +165,7 @@ function EditorButton({ root, settings, updateSettings }) {
   return (
     <button
       ref={btn}
-      className="tb-btn"
+      className="tb-btn tb-editor"
       title={editor ? `Open in ${editor.name}${inBrackets('⇧⌘E')} · change it in Settings or right-click` : 'Choose the editor or IDE to open repositories in'}
       onClick={open}
       onContextMenu={(e) => {
@@ -184,7 +185,47 @@ function useJournal(root) {
   return journalFor(root);
 }
 
-function Toolbar({ root, snap, busy, actions, settings, updateSettings, terminalOpen }) {
+/*
+ * How much of the toolbar fits, tried in order: every label, the main labels,
+ * icons only, then the last buttons one by one into the » menu. The styles go
+ * by data-fit, so it's settled before anything is drawn and depends only on the
+ * width: nothing flickers while the window is dragged.
+ */
+const FIT_ICONS = 2;
+const OVERFLOW = ['editor', 'pop', 'fetch', 'branch', 'stash']; // Stash only when zoomed in at the smallest size
+function fitToolbar(el) {
+  if (!el || !el.clientWidth) return;
+  const left = el.querySelector('.tb-left');
+  const pick = left.querySelector('.tb-pick');
+  el.dataset.fit = 'measure'; // the branch button at its full width
+  const natural = pick.offsetWidth;
+  for (let level = 0; level <= FIT_ICONS + OVERFLOW.length; level++) {
+    el.dataset.fit = level;
+    if (left.clientWidth >= Math.min(natural, level < FIT_ICONS ? 200 : 90)) return;
+  }
+}
+
+function Toolbar({ root, snap, busy, actions, settings, updateSettings }) {
+  const editor = chosenEditorFrom(settings, useEditorList());
+  const bar = useRef(null);
+  useLayoutEffect(() => fitToolbar(bar.current)); // a count or a branch name can change what fits
+  useEffect(() => {
+    const ro = new ResizeObserver(() => fitToolbar(bar.current));
+    ro.observe(bar.current);
+    return () => ro.disconnect();
+  }, []);
+  const overflowMenu = async (anchor) => {
+    const moved = OVERFLOW.slice(0, Number(bar.current.dataset.fit) - FIT_ICONS);
+    const items = {
+      stash: { label: 'Stash changes', icon: 'stash', hint: '⇧⌘S', enabled: dirty, run: () => actions.stash() },
+      branch: { label: 'New branch…', icon: 'branch', hint: '⌘B', run: () => actions.createBranch() },
+      fetch: { label: 'Fetch', icon: 'fetch', hint: '⇧⌘F', enabled: snap.remotes.length > 0, run: () => actions.fetch() },
+      pop: { label: 'Pop stash', icon: 'pop', hint: '⌥⇧⌘S', enabled: snap.stashes.length > 0, run: () => actions.pop() },
+      editor: { label: editor ? `Open in ${editor.name}` : 'Open in an editor…', icon: 'code', hint: '⇧⌘E', run: () => bus.emit('open-editor') },
+    };
+    const id = await popupMenu(moved.reverse().map((k) => ({ id: k, ...items[k], run: undefined })), anchor);
+    if (id) items[id].run();
+  };
   const dirty = snap.status.staged.length + snap.status.unstaged.length > 0;
   const journal = useJournal(root);
   const lastUndo = journal[journal.length - 1];
@@ -198,12 +239,15 @@ function Toolbar({ root, snap, busy, actions, settings, updateSettings, terminal
 
   // The repository's name is on its tab, so the bar starts with the branch.
   return (
-    <div className="toolbar">
+    <div className="toolbar" ref={bar}>
       <div className="tb-left">
-        <button ref={branchBtn} className={`tb-pick${open && open.which === 'branch' ? ' open' : ''}`} onClick={() => toggle('branch', branchBtn)} title="Switch branch">
+        <button ref={branchBtn} className={`tb-pick${open && open.which === 'branch' ? ' open' : ''}`} onClick={() => toggle('branch', branchBtn)} title={`${whereAt(snap)}\nSwitch branch`}>
           <span className="tb-pick-value">
             <Icon name="branch" size={13} className="tb-pick-icon" />
-            {snap.branch || (snap.head ? `detached at ${shortHash(snap.head)}` : 'no commits yet')} <Icon name="chevronDown" size={11} className="tb-chev" />
+            <span className="tb-pick-text">
+              <MidName text={whereAt(snap)} />
+            </span>
+            <Icon name="chevronDown" size={11} className="tb-chev" />
           </span>
         </button>
         {open && open.which === 'branch' && (
@@ -233,35 +277,35 @@ function Toolbar({ root, snap, busy, actions, settings, updateSettings, terminal
             busy={busy === 'Pull' || busy === 'Fetch'}
             onClick={() => actions.pull()}
             disabled={!snap.remotes.length}
-            title={snap.remotes.length ? 'Pull' : 'No remote to pull from'}
+            title={snap.remotes.length ? `Pull${inBrackets('⇧⌘L')}` : 'No remote to pull from'}
+            className="tb-main"
           />
           <button className="tb-caret" onClick={(e) => actions.pullMenu(e.currentTarget)} title="Pull options" disabled={!snap.remotes.length}>
             <Icon name="chevronDown" size={12} />
           </button>
         </div>
         <div className="tb-split">
-          <TbButton icon="push" label="Push" badge={snap.ahead || null} busy={busy === 'Push' || busy === 'Force push'} onClick={() => actions.push()} />
+          <TbButton icon="push" label="Push" badge={snap.ahead || null} busy={busy === 'Push' || busy === 'Force push'} onClick={() => actions.push()} disabled={!snap.head} title={snap.head ? `Push${inBrackets('⇧⌘P')}` : 'Nothing to push until there’s a commit'} className="tb-main" />
           <button className="tb-caret" onClick={(e) => actions.pushMenu(e.currentTarget)} title="Push options">
             <Icon name="chevronDown" size={12} />
           </button>
         </div>
-        <TbButton icon="branch" label="Branch" onClick={() => actions.createBranch()} />
-        <div className="tb-split">
-          <TbButton icon="stash" label="Stash" onClick={actions.stash} disabled={!dirty} />
+        <TbButton icon="branch" label="Branch" onClick={() => actions.createBranch()} title={`New branch${inBrackets('⌘B')}`} className="tb-main tb-branch" />
+        <div className="tb-split tb-stash">
+          <TbButton icon="stash" label="Stash" onClick={actions.stash} disabled={!dirty} title={`Put your changes aside${inBrackets('⇧⌘S')}`} className="tb-main" />
           <button className="tb-caret" onClick={(e) => actions.stashOptionsMenu(e.currentTarget)} title="Stash options" disabled={!dirty}>
             <Icon name="chevronDown" size={12} />
           </button>
         </div>
-        <TbButton icon="pop" label="Pop" onClick={() => actions.pop()} disabled={!snap.stashes.length} />
+        <TbButton icon="pop" label="Pop" onClick={() => actions.pop()} disabled={!snap.stashes.length} title={`Bring back the latest stash${inBrackets('⌥⇧⌘S')}`} className="tb-pop" />
       </div>
       <div className="tb-right">
-        <TbButton icon="fetch" label="Fetch" onClick={actions.fetch} busy={busy === 'Fetch'} disabled={!snap.remotes.length} />
-        <EditorButton root={root} settings={settings} updateSettings={updateSettings} />
-        <button className={`tb-btn${terminalOpen ? ' pressed' : ''}`} onClick={() => toggleTerminal(root)} title={`Toggle terminal${inBrackets('⌃`')}`}>
+        <TbButton icon="fetch" label="Fetch" onClick={actions.fetch} busy={busy === 'Fetch'} disabled={!snap.remotes.length} title={`Fetch: check the remotes for new commits${inBrackets('⇧⌘F')}`} className="tb-fetch" />
+        <EditorButton root={root} settings={settings} updateSettings={updateSettings} editor={editor} />
+        <button className="tb-btn tb-overflow" onClick={(e) => overflowMenu(e.currentTarget)} title="More actions">
           <span className="tb-icon">
-            <Icon name="terminal" size={18} />
+            <Icon name="chevronsRight" size={18} />
           </span>
-          <span className="tb-label">Terminal</span>
         </button>
         <button
           className={`tb-btn${detailsShown ? ' pressed' : ''}`}
@@ -285,15 +329,20 @@ function ToolbarGhost() {
 
 const OP_LABEL = { merge: 'Merge', rebase: 'Rebase', 'cherry-pick': 'Cherry-pick', revert: 'Revert', am: 'Applying patches' };
 
-function OpBanner({ snap, actions }) {
+/** `arrives` for a banner that comes up while you're looking, not one already there when the view opens. */
+const useArrival = (live) => useState(live ? ' arrives' : '')[0];
+
+function OpBanner({ snap, actions, live }) {
+  const arrival = useArrival(live);
   const state = snap.state;
   const conflicts = snap.status.conflicted.length;
   const label = OP_LABEL[state] || state;
+  const go = state === 'merge' ? 'Commit merge' : 'Continue';
   const rb = snap.rebase;
   const editing = state === 'rebase' && rb && rb.editing && !conflicts;
   const step = rb && rb.step && rb.total ? ` (step ${rb.step} of ${rb.total})` : '';
   return (
-    <div className={`op-banner${editing ? ' info' : ''}`}>
+    <div className={`op-banner${editing ? ' info' : ''}${arrival}`}>
       <Icon name={editing ? 'edit' : 'alert'} size={16} />
       <div className="op-text">
         <b>
@@ -303,11 +352,10 @@ function OpBanner({ snap, actions }) {
         {editing
           ? 'Change files and commit, or amend this commit (Amend in the commit box), then continue.'
           : conflicts
-            ? `${conflicts} conflicted file${conflicts > 1 ? 's' : ''}: open ${conflicts > 1 ? 'each' : 'it'} on the right to pick what to keep, then continue.`
-            : state === 'merge'
-              ? 'All conflicts are resolved. Commit the merge to finish.'
-              : 'All conflicts are resolved. Continue to finish.'}
+            ? `${conflicts} file${conflicts > 1 ? 's have' : ' has'} conflicts. Open ${conflicts > 1 ? 'each one' : 'it'} on the right to pick what to keep, then press ${go}.`
+            : `All conflicts are resolved. Press ${go} to finish.`}
       </div>
+      <div className="op-buttons">
       {(state === 'rebase' || state === 'am' || state === 'cherry-pick') && !editing && (
         <button className="btn btn-sm" onClick={actions.skip}>
           Skip {state === 'am' ? 'patch' : 'commit'}
@@ -317,19 +365,21 @@ function OpBanner({ snap, actions }) {
         Abort
       </button>
       <button className="btn btn-sm primary" disabled={conflicts > 0} onClick={actions.continueOp}>
-        {state === 'merge' ? 'Commit merge' : 'Continue'}
+        {go}
       </button>
+      </div>
     </div>
   );
 }
 
-function BisectBanner({ snap, message, actions }) {
-  const b = snap.bisect;
-  const found = b.firstBad || (/^([0-9a-f]{40}) is the first bad commit/m.exec(message || '') || [])[1];
-  const left = (/Bisecting: (\d+) revisions? left/.exec(message || '') || [])[1];
-  const steps = (/roughly (\d+) steps?/.exec(message || '') || [])[1];
+const bisectFound = (snap, message) => snap.bisect.firstBad || (/^([0-9a-f]{40}) is the first bad commit/m.exec(message || '') || [])[1];
+
+function BisectBanner({ snap, message, actions, live }) {
+  const arrival = useArrival(live);
+  const found = bisectFound(snap, message);
+  const { left, steps } = snap.bisect;
   return (
-    <div className={`op-banner bisect${found ? ' found' : ''}`}>
+    <div className={`op-banner bisect${found ? ' found' : ''}${arrival}`}>
       <Icon name="target" size={16} />
       <div className="op-text">
         {found ? (
@@ -339,10 +389,11 @@ function BisectBanner({ snap, message, actions }) {
         ) : (
           <>
             <b>Bisecting.</b> Test the checked-out commit <span className="mono">{snap.head ? shortHash(snap.head) : ''}</span>, then mark it.
-            {left != null && (left === '0' ? ' This is the last one to check.' : ` ${left} more to check after this${steps && steps !== '0' ? `, about ${steps} step${steps === '1' ? '' : 's'}` : ''}.`)}
+            {left != null && (left === 0 ? ' This is the last one to check.' : ` ${left} more commit${left === 1 ? '' : 's'} could be the one: about ${steps || 1} more step${(steps || 1) === 1 ? '' : 's'}.`)}
           </>
         )}
       </div>
+      <div className="op-buttons">
       {!found && (
         <>
           <button className="btn btn-sm good" onClick={() => actions.bisectMark('good')}>Good</button>
@@ -353,6 +404,7 @@ function BisectBanner({ snap, message, actions }) {
       <button className={`btn btn-sm${found ? ' primary' : ''}`} onClick={actions.bisectReset}>
         Stop bisecting
       </button>
+      </div>
     </div>
   );
 }
@@ -419,9 +471,10 @@ export function useRefDrag(rootEl, enabled, getSnap, actions, root) {
   }, [rootEl, enabled, getSnap, actions, root]);
 }
 
-function NoticeBanner({ icon, children, action }) {
+function NoticeBanner({ icon, children, action, live }) {
+  const arrival = useArrival(live);
   return (
-    <div className="op-banner info">
+    <div className={`op-banner info${arrival}`}>
       <Icon name={icon} size={16} />
       <div className="op-text">{children}</div>
       {action}
@@ -483,11 +536,30 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
   }, [root, snap, busy]);
   useEffect(() => () => clearRepoStatus(root), [root]);
 
+  // Commits that arrived since the last look, for the graph to point out.
+  const [fresh, setFresh] = useState(null);
+  const askedRef = useRef(`${limitRef.current} ${filterKey}`); // what the shown snapshot was asked for
+  useEffect(() => {
+    if (!fresh) return undefined;
+    const t = setTimeout(() => setFresh(null), TINT_MS);
+    return () => clearTimeout(t);
+  }, [fresh]);
+
+  const liveRef = useRef(false); // the repository has been drawn, so what comes up now is news
+  useEffect(() => {
+    if (snap) liveRef.current = true;
+  }, [snap]);
+
   const refresh = useCallback(async () => {
     const seq = ++seqRef.current;
+    const asked = `${limitRef.current} ${JSON.stringify(filterRef.current)}`;
     try {
       const s = await git.snapshot(root, limitRef.current, filterRef.current || {});
       if (seq !== seqRef.current) return;
+      // more history or other branches coming into view isn't news
+      const came = snapRef.current && asked === askedRef.current ? newCommits(snapRef.current.commits, s.commits) : [];
+      askedRef.current = asked;
+      if (came.length) setFresh((f) => addFresh(f || new Map(), came, Date.now()));
       snapRef.current = s;
       setSnap(s);
       setSelection((sel) => sel || firstSelection(s));
@@ -552,6 +624,32 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
     });
   }, [snap, hasWip]);
 
+  // Choices made in a conflicted file are kept while it's conflicted.
+  useEffect(() => {
+    if (snap) pruneWork(root, snap.status.conflicted.map((f) => f.path));
+  }, [root, snap]);
+
+  // The files around the open one, in the order their panel shows them.
+  const [siblings, setSiblings] = useState([]);
+  const same = (a, b) => a.kind === b.kind && a.path === b.path && (a.hash || null) === (b.hash || null) && (a.base || null) === (b.base || null);
+  const placeNow = diffSpec ? siblings.findIndex((x) => same(x, diffSpec)) : -1;
+  const place = placeNow < 0 ? null : { index: placeNow, count: siblings.length };
+  /** Opens the file before or after. `through`: on to its nearest change, not its top. */
+  const moveFile = (step, through = false) => {
+    const next = placeNow < 0 ? null : siblings[placeNow + step];
+    if (next) return setDiffSpec({ ...next, at: through ? (step > 0 ? 'first' : 'last') : undefined });
+    if (diffSpec) return ui.toast(through ? (step > 0 ? 'That was the last change.' : 'That was the first change.') : step > 0 ? 'That was the last file.' : 'That was the first file.');
+    // nothing open yet: start with the first change there is
+    const st = snapRef.current && selection?.type === 'wip' ? snapRef.current.status : null;
+    const [kind, f] = !st ? [] : st.conflicted.length ? ['conflict', st.conflicted[0]] : st.unstaged.length ? ['unstaged', st.unstaged[0]] : ['staged', st.staged[0]];
+    if (f) setDiffSpec({ kind, path: f.path, origPath: f.origPath, status: f.status, untracked: f.status === '?' });
+    return undefined;
+  };
+  const diffOpen = useRef(false);
+  diffOpen.current = !!diffSpec;
+  const moveFileRef = useRef(null);
+  moveFileRef.current = moveFile;
+
   // Keep an open working-copy diff pointed at the right list after staging etc.
   useEffect(() => {
     if (!snap || !diffSpec || diffSpec.kind === 'commit' || diffSpec.kind === 'worktree') return;
@@ -560,6 +658,12 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
     if (find(lists[diffSpec.kind])) return;
     const st = find(snap.status.staged);
     const un = find(snap.status.unstaged);
+    // Staged: on to the next file that isn't, in the order they were.
+    if (diffSpec.kind === 'unstaged' && st) {
+      const next = nextFile(siblings.filter((x) => x.kind === 'unstaged').map((x) => x.path), snap.status.unstaged.map((f) => f.path), diffSpec.path);
+      const f = next && snap.status.unstaged.find((x) => x.path === next);
+      if (f) return setDiffSpec({ kind: 'unstaged', path: f.path, status: f.status, untracked: f.status === '?' });
+    }
     if ((diffSpec.kind === 'unstaged' || diffSpec.kind === 'conflict') && st) {
       setDiffSpec({ kind: 'staged', path: st.path, origPath: st.origPath, status: st.status });
     } else if ((diffSpec.kind === 'staged' || diffSpec.kind === 'conflict') && un) {
@@ -597,6 +701,10 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
       setView(v);
     },
     openPath: (p) => onOpenPath(p),
+    openConflict: (path) => {
+      setSelection({ type: 'wip' });
+      setDiffSpec({ kind: 'conflict', path, status: 'U' });
+    },
     updateSettings,
     setBisectMessage,
   };
@@ -617,6 +725,12 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
     if (scroll) setScrollTarget({ hash, n: Date.now() });
   }, [revealPanel]);
   selectCommitRef.current = selectCommit;
+
+  // Return on a commit goes on to its files, showing the details if they're hidden.
+  const openDetails = useCallback(() => {
+    revealPanel();
+    setTimeout(() => repoRef.current?.querySelector('.detail-card [data-list]')?.focus(), 30);
+  }, [revealPanel]);
 
   const selectCommits = useCallback((hashes, focus, anchor) => {
     revealPanel();
@@ -669,6 +783,18 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
             return actions.stageAll();
           case 'commit':
             return bus.emit('commit-now');
+          case 'commit-push':
+            return bus.emit('commit-now', true);
+          case 'next-change':
+          case 'prev-change':
+          case 'next-file':
+          case 'prev-file': {
+            const step = id.startsWith('next') ? 1 : -1;
+            if (document.querySelector('.modal-backdrop')) return undefined;
+            // in a text field ⌥↓ and ⌥↑ go through the text, as they do everywhere
+            if (/^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName)) return void window.getSelection().modify('move', step > 0 ? 'forward' : 'backward', 'paragraphboundary');
+            return id.endsWith('file') || !diffOpen.current ? moveFileRef.current(step) : bus.emit('diff-move', step);
+          }
           case 'terminal':
             return app.openTerminal(root);
           case 'finder':
@@ -758,8 +884,6 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
   const getSnap = useCallback(() => snapRef.current, []);
   useRefDrag(repoRef, !!snap, getSnap, actions, root);
 
-  const maxPanel = Math.max(360, (typeof window !== 'undefined' ? window.innerWidth : 1400) - 520);
-  const panelWidth = clamp(settings.panelWidth, 280, maxPanel);
   const sidebarWidth = sideWidthOf(settings);
   const panelCollapsed = !!settings.panelCollapsed;
   // The same cards whether the repository has loaded or not, so nothing jumps when it arrives.
@@ -781,9 +905,7 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
         sideWidth={sidebarWidth}
         onSideWidth={(w) => updateSettings({ sidebarWidth: w })}
         detail={{
-          width: panelWidth,
-          min: 280,
-          max: maxPanel,
+          width: Number(settings.panelWidth) || 360,
           collapsed: panelCollapsed,
           onWidth: (w) => updateSettings({ panelWidth: w }),
           onCollapse: (c) => updateSettings({ panelCollapsed: c }),
@@ -836,20 +958,19 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
       actions={actions}
       settings={settings}
       updateSettings={updateSettings}
-      terminalOpen={terminalOpen}
     />
   );
   const banners = (
     <>
-      {snap.state && <OpBanner snap={snap} actions={actions} />}
-      {snap.bisect && <BisectBanner snap={snap} message={bisectMessage} actions={actions} />}
+      {snap.state && <OpBanner snap={snap} actions={actions} live={liveRef.current} />}
+      {snap.bisect && <BisectBanner key={bisectFound(snap, bisectMessage) ? 'found' : 'looking'} snap={snap} message={bisectMessage} actions={actions} live={liveRef.current} />}
       {snap.lfs && snap.lfs.used && !snap.lfs.installed && (
-        <NoticeBanner icon="box" action={<button className="btn btn-sm" onClick={() => app.openExternal('https://git-lfs.com')}>Get Git LFS</button>}>
-          <b>This repository stores large files with Git LFS, which isn’t installed.</b> You’ll see small pointer files instead of the real ones. Install it (<span className="mono">brew install git-lfs</span>), then pull.
+        <NoticeBanner live={liveRef.current} icon="box" action={<button className="btn btn-sm" onClick={() => app.openExternal('https://git-lfs.com')}>Get Git LFS</button>}>
+          <b>This repository stores large files with Git LFS, which isn’t installed.</b> You’ll see small pointer files instead of the real ones. Install it{isMac ? <> (<span className="mono">brew install git-lfs</span>)</> : ''}, then pull.
         </NoticeBanner>
       )}
       {snap.filtered && (
-        <NoticeBanner icon="filter" action={<button className="btn btn-sm" onClick={() => actions.setGraphFilter({ hide: [], solo: [] })}>Show all branches</button>}>
+        <NoticeBanner live={liveRef.current} icon="filter" action={<button className="btn btn-sm" onClick={() => actions.setGraphFilter({ hide: [], solo: [] })}>Show all branches</button>}>
           {filter && filter.solo && filter.solo.length ? (
             <>
               <b>Soloing {filter.solo.map((r) => r.replace(/^refs\/(heads|remotes)\//, '')).join(', ')}.</b> Other branches are hidden from the graph.
@@ -865,12 +986,13 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
   );
 
   return frame(
-    <Sidebar width={sidebarWidth} snap={snap} actions={actions} selection={selection} onSelectCommit={selectCommit} colorOf={colorOf} />,
+    <Sidebar snap={snap} actions={actions} selection={selection} onSelectCommit={selectCommit} colorOf={colorOf} />,
     <>
       {toolbar}
       {banners}
           <div className="center-main">
           <Graph
+            onOpenDetails={openDetails}
             scrollKey={root}
             snap={snap}
             layout={layout}
@@ -883,6 +1005,7 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
             scrollTarget={scrollTarget}
             onLoadMore={loadMore}
             hidden={!!diffSpec || !!view}
+            fresh={fresh}
             settings={settings}
             updateSettings={updateSettings}
           />
@@ -914,6 +1037,12 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
               setMode={(m) => updateSettings({ diffMode: m })}
               onClose={() => setDiffSpec(null)}
               actions={actions}
+              place={place}
+              onMoveFile={moveFile}
+              wrap={settings.wrapLines !== false}
+              setWrap={(v) => updateSettings({ wrapLines: v })}
+              tipSeen={!!settings.knowsLines}
+              onTipSeen={() => updateSettings({ knowsLines: true })}
               ignoreWhitespace={!!settings.ignoreWhitespace}
               setIgnoreWhitespace={(v) => updateSettings({ ignoreWhitespace: v })}
               onHistory={(path) => {
@@ -940,12 +1069,15 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
                 actions={actions}
                 diffSpec={diffSpec}
                 openDiff={setDiffSpec}
+                setSiblings={setSiblings}
+                asFolders={!!settings.filesAsFolders}
+                setAsFolders={(v) => updateSettings({ filesAsFolders: v })}
                 commitHeight={settings.commitBoxHeight}
                 setCommitHeight={(h) => updateSettings({ commitBoxHeight: h })}
               />
             )}
             {selection?.type === 'commit' && (
-              <CommitPanel root={root} hash={selection.hash} snap={snap} actions={actions} diffSpec={diffSpec} openDiff={setDiffSpec} onSelectCommit={selectCommit} />
+              <CommitPanel root={root} hash={selection.hash} snap={snap} actions={actions} diffSpec={diffSpec} openDiff={setDiffSpec} setSiblings={setSiblings} onSelectCommit={selectCommit} />
             )}
             {selection?.type === 'commits' && (
               <MultiPanel
@@ -965,6 +1097,7 @@ export default function RepoView({ root, settings, updateSettings, onCloseTab, o
                 version={version}
                 diffSpec={diffSpec}
                 openDiff={setDiffSpec}
+                setSiblings={setSiblings}
                 onSelectCommit={selectCommit}
                 onSwap={() => {
                   setDiffSpec(null);

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { git } from '../api.js';
 import { Icon, Spinner } from './common.jsx';
+import { Select } from './Dropdown.jsx';
 
 const IMAGE_MIME = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp',
@@ -136,12 +137,24 @@ export default function MediaDiff({ root, spec }) {
     <div className="media-diff">
       {both && (
         <div className="md-bar">
-          <div className="seg">
-            <button className={mode === 'side' ? 'on' : ''} onClick={() => setMode('side')}>Side by side</button>
-            <button className={mode === 'swipe' ? 'on' : ''} onClick={() => setMode('swipe')}>Swipe</button>
-            <button className={mode === 'onion' ? 'on' : ''} onClick={() => setMode('onion')}>Onion skin</button>
-          </div>
-          {mode !== 'side' && <input type="range" min="0" max="100" value={pos} onChange={(e) => setPos(Number(e.target.value))} />}
+          <Select
+            label="How to compare the pictures"
+            value={mode}
+            width={170}
+            onChange={setMode}
+            options={[
+              { value: 'side', label: 'Side by side' },
+              { value: 'swipe', label: 'Swipe across' },
+              { value: 'onion', label: 'Fade over' },
+            ]}
+          />
+          {mode !== 'side' && (
+            <label className="md-slider">
+              {mode === 'swipe' ? 'After' : 'Before'}
+              <input type="range" min="0" max="100" value={pos} aria-label={mode === 'swipe' ? 'How much of the picture before shows' : 'How much of the picture after shows'} onChange={(e) => setPos(Number(e.target.value))} />
+              {mode === 'swipe' ? 'Before' : 'After'}
+            </label>
+          )}
         </div>
       )}
       {(!both || mode === 'side') && (

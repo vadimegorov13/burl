@@ -4,9 +4,11 @@ import { ui } from '../ui.js';
 import { basename, laneColor, LANE_COLORS } from '../lib/format.js';
 import { runOnRepos, subscribeOps, getOps } from '../repoOps.js';
 import { installPointerDrag } from '../lib/pointerDrag.js';
+import { columnsFor, countRepos, countWords, folderHints, hasChanges, sortFor, sortsFor, stateWords } from '../lib/library.js';
 import { Icon, Spinner } from './common.jsx';
 import { Select } from './Dropdown.jsx';
 import Frame, { SideTitle, SideSection } from './Frame.jsx';
+import KeyList from './KeyList.jsx';
 import { isMod, keys, revealLabel, terminalLabel } from '../platform.js';
 
 // Repositories: the collections (All, Open tabs, Favorites, Recently opened and
@@ -22,16 +24,13 @@ function tildify(p, home) {
 
 const byName = (a, b) => basename(a).localeCompare(basename(b), undefined, { sensitivity: 'base' });
 
-function hasChanges(s) {
-  const c = s && s.counts;
-  return !!c && c.modified + c.added + c.deleted + c.conflicted > 0;
-}
-
 export function RepoStatus({ s }) {
   if (!s) return <Spinner size={12} />;
   if (s.missing) return <span className="rs-chip warn">folder missing</span>;
   if (s.error) return <span className="rs-chip warn" title={s.error}>not a git repo</span>;
   const c = s.counts || {};
+  const words = stateWords(s);
+  const word = (w) => words.find((x) => x.includes(w));
   return (
     <span className="rs">
       <span className="rs-chip branch" title={s.upstream ? `${s.branch} → ${s.upstream}` : s.branch || ''}>
@@ -41,13 +40,13 @@ export function RepoStatus({ s }) {
       {(s.ahead > 0 || s.behind > 0) && (
         <span className="rs-chip ab">
           {s.behind > 0 && (
-            <span className="ab-down">
+            <span className="ab-down" title={word('to pull')}>
               <Icon name="arrowDown" size={11} />
               {s.behind}
             </span>
           )}
           {s.ahead > 0 && (
-            <span className="ab-up">
+            <span className="ab-up" title={word('to push')}>
               <Icon name="arrowUp" size={11} />
               {s.ahead}
             </span>
@@ -56,19 +55,19 @@ export function RepoStatus({ s }) {
       )}
       {hasChanges(s) && (
         <span className="rs-chip wip">
-          {c.conflicted > 0 && <span className="wip-count del">! {c.conflicted}</span>}
+          {c.conflicted > 0 && <span className="wip-count del">{word('conflict')}</span>}
           {c.modified > 0 && (
-            <span className="wip-count mod">
+            <span className="wip-count mod" title={word('edited')}>
               <Icon name="edit" size={11} /> {c.modified}
             </span>
           )}
           {c.added > 0 && (
-            <span className="wip-count add">
+            <span className="wip-count add" title={word('new')}>
               <Icon name="plus" size={11} /> {c.added}
             </span>
           )}
           {c.deleted > 0 && (
-            <span className="wip-count del">
+            <span className="wip-count del" title={word('deleted')}>
               <Icon name="minus" size={11} /> {c.deleted}
             </span>
           )}
@@ -103,30 +102,19 @@ function OpChip({ op }) {
   );
 }
 
-function summarize(paths, sum) {
-  let behind = 0;
-  let ahead = 0;
-  let changed = 0;
-  let loaded = 0;
-  for (const p of paths) {
-    const s = sum[p];
-    if (!s || !s.counts) continue;
-    loaded++;
-    behind += s.behind || 0;
-    ahead += s.ahead || 0;
-    if (hasChanges(s)) changed++;
-  }
-  return { behind, ahead, changed, loaded };
-}
-
 // ------------------------------------------------------------------ side card
 
 function CollectionItem({ c, active, onSelect, sum, insert }) {
-  const st = summarize(c.paths, sum);
-  const attention = st.behind > 0 || st.changed > 0;
+  const st = countRepos(c.paths, sum);
+  const attention = st.pull > 0 || st.changed > 0;
+  const words = countWords(st).map((w) => w.text).join(' · ');
   const color = c.group ? laneColor(c.group.color) : null;
   return (
     <div
+      role="option"
+      aria-selected={active}
+      data-key={c.id}
+      data-name={c.title}
       className={`hm-coll${active ? ' on' : ''}${c.group ? ' group' : ''}`}
       style={color ? { '--group': color } : undefined}
       onClick={() => onSelect(c.id)}
@@ -138,7 +126,7 @@ function CollectionItem({ c, active, onSelect, sum, insert }) {
       {insert && <span className={`hm-insert ${insert}`} />}
       {c.group ? <span className="hm-swatch" style={{ background: color }} /> : <Icon name={c.icon} size={14} className="hm-coll-icon" />}
       <span className="hm-coll-name">{c.title}</span>
-      {attention && <span className="hm-attn" title={`${st.behind} commits to pull · ${st.changed} with changes`} />}
+      {attention && <span className="hm-attn" role="img" aria-label={words} title={words} />}
       <span className="hm-coll-count">{c.paths.length}</span>
     </div>
   );
@@ -194,7 +182,7 @@ function GroupCell({ path, memberOf, groups, onOpenGroup, onAddToGroup, onNewGro
   );
 }
 
-function RepoRow({ path, s, op, fav, checked, selecting, home, coll, groups, reorderable, insert, showGroups, onOpenGroup, onToggleFav, onCheck, onOpen, onRemove, onAddToGroup, onNewGroup, onRemoveFromGroup }) {
+function RepoRow({ path, s, op, fav, checked, selecting, home, coll, groups, reorderable, insert, cols, hint, onOpenGroup, onToggleFav, onCheck, onOpen, onRemove, onAddToGroup, onNewGroup, onRemoveFromGroup }) {
   const menu = async (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -239,7 +227,12 @@ function RepoRow({ path, s, op, fav, checked, selecting, home, coll, groups, reo
   const missing = s && (s.missing || s.error);
   return (
     <div
-      className={`hm-row${checked ? ' checked' : ''}${missing ? ' missing' : ''}${selecting ? ' selecting' : ''}${showGroups ? ' with-groups' : ''}`}
+      role="option"
+      aria-selected={checked}
+      aria-label={[basename(path), hint && `in ${hint}`, fav && 'favorite', s && s.branch, ...stateWords(s)].filter(Boolean).join(', ')}
+      data-key={path}
+      data-name={basename(path)}
+      className={`hm-row${checked ? ' checked' : ''}${missing ? ' missing' : ''}${selecting ? ' selecting' : ''}${cols.cls}`}
       onClick={(e) => {
         if (isMod(e) || e.shiftKey || selecting) return onCheck(path);
         if (!s?.missing) onOpen(path);
@@ -250,11 +243,8 @@ function RepoRow({ path, s, op, fav, checked, selecting, home, coll, groups, reo
       data-drop={reorderable ? `row:${path}` : undefined}
     >
       {insert && <span className={`hm-insert ${insert}`} />}
-      <span className={`hm-grip${reorderable ? '' : ' off'}`} title={reorderable ? 'Drag to reorder' : ''}>
-        <Icon name="grip" size={14} />
-      </span>
       <label className="hm-check" onClick={(e) => e.stopPropagation()}>
-        <input type="checkbox" checked={checked} onChange={() => onCheck(path)} />
+        <input type="checkbox" data-space="" aria-label={`Select ${basename(path)}`} checked={checked} onChange={() => onCheck(path)} />
       </label>
       <div className="hm-name">
         <div className="hm-name-line">
@@ -272,7 +262,7 @@ function RepoRow({ path, s, op, fav, checked, selecting, home, coll, groups, reo
         </div>
         <span className="hm-path">{tildify(path, home)}</span>
       </div>
-      {showGroups && (
+      {cols.group && (
         <GroupCell
           path={path}
           memberOf={groups.filter((g) => g.paths.includes(path))}
@@ -282,14 +272,21 @@ function RepoRow({ path, s, op, fav, checked, selecting, home, coll, groups, reo
           onNewGroup={onNewGroup}
         />
       )}
-      <div className="hm-owner">{s && s.owner ? s.owner : s && !missing ? 'local' : ''}</div>
+      {cols.owner && <div className="hm-owner">{(s && s.owner) || ''}</div>}
       <div className="hm-status">
         <OpChip op={op} />
         <RepoStatus s={s} />
       </div>
-      <button className="icon-btn hm-more" title="More" onClick={menu}>
-        <Icon name="more" size={15} />
-      </button>
+      <div className="hm-end">
+        {reorderable && (
+          <span className="hm-grip" title="Drag to reorder">
+            <Icon name="grip" size={14} />
+          </span>
+        )}
+        <button className="icon-btn hm-more" title="More" onClick={menu}>
+          <Icon name="more" size={15} />
+        </button>
+      </div>
     </div>
   );
 }
@@ -301,7 +298,58 @@ const halfOf = (el, point) => {
   return point.y < r.top + r.height / 2 ? 'before' : 'after';
 };
 
-export default function Home({ settings, update, home, onOpenPath, onOpenDialog, onClone, onInit, onScan, sideTop, tabs, sideWidth, onSideWidth }) {
+/** Nothing in Burl yet: three ways to begin. Each tile is the button, and 1, 2 and 3 press them. */
+function FirstRun({ onScan, onOpenDialog, onClone, onInit, onSignIn }) {
+  const tiles = [
+    { label: 'Find my repositories', text: 'Looks through a folder you choose and adds every repository in it', icon: 'search', go: onScan },
+    { label: 'Open one', text: 'A repository in a folder on this computer', icon: 'folder', go: onOpenDialog },
+    { label: 'Clone one', text: 'From GitHub, GitLab or any other address', icon: 'download', go: onClone },
+  ];
+  const live = useRef(tiles);
+  live.current = tiles;
+  useEffect(() => {
+    const onKey = (e) => {
+      const t = live.current[Number(e.key) - 1];
+      if (!t || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented || e.target.closest?.('input, textarea') || document.querySelector('[role="dialog"], .popover')) return;
+      e.preventDefault();
+      t.go();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+  return (
+    <div className="first">
+      <h1>Add your first repository</h1>
+      <div className="first-tiles">
+        {tiles.map((t, i) => (
+          <button key={t.label} className="first-tile" aria-keyshortcuts={String(i + 1)} onClick={t.go}>
+            <Icon name={t.icon} size={24} />
+            <b>{t.label}</b>
+            <span>{t.text}</span>
+            <kbd>{i + 1}</kbd>
+          </button>
+        ))}
+      </div>
+      <p>
+        Or drop a folder anywhere in this window, or{' '}
+        <button className="link-btn inline" onClick={onInit}>
+          create a new repository
+        </button>
+        .
+      </p>
+      {onSignIn && (
+        <p>
+          <button className="link-btn inline" onClick={onSignIn}>
+            Add an account
+          </button>{' '}
+          to see your pull requests in Radar. You can do that later.
+        </p>
+      )}
+    </div>
+  );
+}
+
+export default function Home({ settings, update, home, onOpenPath, onOpenDialog, onClone, onInit, onScan, onSignIn, sideTop, tabs, sideWidth, onSideWidth }) {
   const [q, setQ] = useState('');
   const [selected, setSelected] = useState(() => new Set());
   const [sum, setSum] = useState({});
@@ -350,16 +398,21 @@ export default function Home({ settings, update, home, onOpenPath, onOpenDialog,
     return groups.length % LANE_COLORS.length;
   };
 
+  // the ones already ticked first, so you can see them
+  const pickOrder = (first) => [...first, ...allPaths.filter((p) => !first.includes(p)).sort(byName)];
   const newGroup = async (paths = []) => {
     const v = await ui.prompt({
       title: 'New group',
-      message: paths.length ? `${paths.length} repositor${paths.length === 1 ? 'y' : 'ies'} will be added to it.` : 'Then drag repositories onto it in the side bar.',
-      fields: [{ name: 'name', label: 'Group name', placeholder: 'Work, School, Side projects…', autofocus: true }],
+      message: 'You can fetch or pull everything in a group at once.',
+      fields: [
+        { name: 'name', label: 'Group name', placeholder: 'Work, School, Side projects…', autofocus: true, required: true },
+        ...(allPaths.length ? [{ name: 'paths', label: 'Repositories in it', type: 'pick', value: paths, options: pickOrder(paths).map((p) => ({ value: p, label: basename(p), detail: tildify(p, home) })) }] : []),
+      ],
       confirmLabel: 'Create group',
     });
     const name = (v?.name || '').trim();
     if (!name) return;
-    const g = { id: Date.now().toString(36), name, color: nextColor(), paths: [...new Set(paths)] };
+    const g = { id: Date.now().toString(36), name, color: nextColor(), paths: v.paths || [] };
     update({ groups: [...groups, g], homeCollection: `g:${g.id}` });
     setSelected(new Set());
   };
@@ -382,7 +435,7 @@ export default function Home({ settings, update, home, onOpenPath, onOpenDialog,
     );
     if (!id) return;
     if (id === 'rename') {
-      const v = await ui.prompt({ title: 'Rename group', fields: [{ name: 'name', label: 'Group name', value: g.name }], confirmLabel: 'Rename' });
+      const v = await ui.prompt({ title: 'Rename group', fields: [{ name: 'name', label: 'Group name', value: g.name, required: true }], confirmLabel: 'Rename' });
       const name = (v?.name || '').trim();
       if (name) setGroups((gs) => gs.map((x) => (x.id === g.id ? { ...x, name } : x)));
     }
@@ -452,7 +505,8 @@ export default function Home({ settings, update, home, onOpenPath, onOpenDialog,
     if (!s || !s.counts) return 0;
     return (s.counts.conflicted ? 8 : 0) + (s.behind ? 4 : 0) + (hasChanges(s) ? 2 : 0) + (s.ahead ? 1 : 0);
   };
-  const effectiveSort = sort === 'manual' && !coll.ordered && coll.id !== 'recent' && coll.id !== 'open' ? 'name' : sort;
+  const sorts = sortsFor(coll, groups.length > 0);
+  const effectiveSort = sortFor(sorts, sort);
   let paths = coll.paths;
   if (effectiveSort === 'name') paths = [...paths].sort(byName);
   else if (effectiveSort === 'recent') paths = [...paths].sort((a, b) => recentIdx(a) - recentIdx(b) || byName(a, b));
@@ -620,17 +674,27 @@ export default function Home({ settings, update, home, onOpenPath, onOpenDialog,
       if (id === 'init') onInit();
     });
 
-  const st = summarize(coll.paths, sum);
+  const st = countRepos(coll.paths, sum);
   const selectedPaths = [...selected];
   const selecting = selected.size > 0;
   const color = coll.group ? laneColor(coll.group.color) : null;
 
-  const summaryParts = [];
-  summaryParts.push(`${coll.paths.length} repositor${coll.paths.length === 1 ? 'y' : 'ies'}`);
-  if (st.behind) summaryParts.push(<span key="b" className="ab-down"><Icon name="arrowDown" size={11} /> {st.behind} to pull</span>);
-  if (st.ahead) summaryParts.push(<span key="a" className="ab-up"><Icon name="arrowUp" size={11} /> {st.ahead} to push</span>);
-  if (st.changed) summaryParts.push(<span key="c" className="wip-count mod"><Icon name="edit" size={11} /> {st.changed} with changes</span>);
-  if (st.loaded === coll.paths.length && coll.paths.length && !st.behind && !st.ahead && !st.changed) summaryParts.push(<span key="u" className="hm-clean"><Icon name="checkCircle" size={11} /> all up to date</span>);
+  const first = allPaths.length === 0;
+  const has = columnsFor(paths, sum, groups, !!coll.group);
+  const cols = { ...has, cls: `${has.group ? ' with-groups' : ''}${has.owner ? ' with-owner' : ''}${reorderable ? ' ordered' : ''}` };
+  const hints = useMemo(() => folderHints(allPaths), [key]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const LOOK = { pull: ['ab-down', 'arrowDown'], push: ['ab-up', 'arrowUp'], changed: ['wip-count mod', 'edit'], conflicts: ['wip-count del', 'alert'] };
+  const words = countWords(st);
+  const summaryParts = [
+    ...(words.length ? [] : [`${coll.paths.length} repositor${coll.paths.length === 1 ? 'y' : 'ies'}`]),
+    ...words.map((w) => (
+      <span key={w.id} className={LOOK[w.id][0]}>
+        <Icon name={LOOK[w.id][1]} size={11} /> {w.text}
+      </span>
+    )),
+  ];
+  if (st.loaded === coll.paths.length && coll.paths.length && !words.length) summaryParts.push(<span key="u" className="hm-clean"><Icon name="checkCircle" size={11} /> all up to date</span>);
 
   const item = (c) => (
     <CollectionItem key={c.id} c={c} active={coll.id === c.id} onSelect={select} sum={sum} insert={c.group && groupInsert && groupInsert.id === c.group.id ? groupInsert.pos : null} />
@@ -648,18 +712,20 @@ export default function Home({ settings, update, home, onOpenPath, onOpenDialog,
         ]}
       />
       <div className="side-scroll">
-        <div className="hs-add">
-          <button className="btn primary hm-add" onClick={addMenu}>
-            <Icon name="plus" size={14} /> Add repositories <Icon name="chevronDown" size={12} />
-          </button>
-        </div>
+        {!first && (
+          <div className="hs-add">
+            <button className="btn primary hm-add" onClick={addMenu}>
+              <Icon name="plus" size={14} /> Add repositories <Icon name="chevronDown" size={12} />
+            </button>
+          </div>
+        )}
         <SideSection id="home:library" title="Library">
           {collections.filter((c) => !c.group).map(item)}
         </SideSection>
-        <SideSection id="home:groups" title="Groups" count={groups.length || null} actions={[{ label: 'New group…', icon: 'plus', onClick: () => newGroup([]) }]}>
+        <SideSection id="home:groups" title="Groups" count={groups.length || null} actions={[{ label: 'New group…', icon: 'plus', onClick: () => newGroup(selectedPaths) }]}>
           {collections.filter((c) => c.group).map(item)}
           {groups.length === 0 ? (
-            <button className="hm-newgroup empty" onClick={() => newGroup([])}>
+            <button className="hm-newgroup empty" onClick={() => newGroup(selectedPaths)}>
               <Icon name="plus" size={13} />
               <span>
                 New group
@@ -667,7 +733,7 @@ export default function Home({ settings, update, home, onOpenPath, onOpenDialog,
               </span>
             </button>
           ) : (
-            <button className="hm-newgroup" onClick={() => newGroup([])}>
+            <button className="hm-newgroup" onClick={() => newGroup(selectedPaths)}>
               <Icon name="plus" size={13} /> New group
             </button>
           )}
@@ -676,7 +742,14 @@ export default function Home({ settings, update, home, onOpenPath, onOpenDialog,
     </>
   );
 
-  const main = (
+  const main = first ? (
+    <>
+      {tabs}
+      <section className="hm-main">
+        <FirstRun onScan={onScan} onOpenDialog={onOpenDialog} onClone={onClone} onInit={onInit} onSignIn={onSignIn} />
+      </section>
+    </>
+  ) : (
     <>
       {tabs}
       <section className="hm-main">
@@ -690,7 +763,7 @@ export default function Home({ settings, update, home, onOpenPath, onOpenDialog,
               </button>
             )}
             <span className="ph-spacer" />
-            {coll.paths.length > 0 && (
+            {coll.paths.length > 0 && !selecting && (
               <>
                 <button className="btn btn-sm" onClick={() => runColl('fetch')} title={`Fetch every repository in ${coll.title}`}>
                   <Icon name="fetch" size={13} /> Fetch all
@@ -711,10 +784,10 @@ export default function Home({ settings, update, home, onOpenPath, onOpenDialog,
               <Icon name="external" size={12} /> Open
             </button>
             <button className="btn btn-xs" onClick={() => runColl('fetch', selectedPaths)}>
-              <Icon name="fetch" size={12} /> Fetch
+              <Icon name="fetch" size={12} /> Fetch {selected.size}
             </button>
             <button className="btn btn-xs" onClick={() => runColl('pull', selectedPaths)}>
-              <Icon name="pull" size={12} /> Pull
+              <Icon name="pull" size={12} /> Pull {selected.size}
             </button>
             <button
               className="btn btn-xs"
@@ -757,30 +830,25 @@ export default function Home({ settings, update, home, onOpenPath, onOpenDialog,
           <div className="hm-tools">
             <div className="home-search hm-search">
               <Icon name="search" size={14} />
-              <input ref={searchRef} value={q} placeholder={`Search ${coll.title.toLowerCase()}`} spellCheck={false} onChange={(e) => setQ(e.target.value)} />
+              <input ref={searchRef} value={q} placeholder={`Search ${coll.title.toLowerCase()}`} aria-label={`Search ${coll.title.toLowerCase()}`} spellCheck={false} onChange={(e) => setQ(e.target.value)} />
               {q && (
-                <button className="icon-btn" onClick={() => setQ('')}>
+                <button className="icon-btn" title="Clear the search" onClick={() => setQ('')}>
                   <Icon name="x" size={12} />
                 </button>
               )}
             </div>
             <span className="hm-sort-label">Sort</span>
             <Select
-              value={sort}
+              label="Sort"
+              value={effectiveSort}
               width={170}
               onChange={(v) => update({ homeSort: v })}
-              options={[
-                { value: 'manual', label: coll.ordered ? 'Manual (drag)' : coll.id === 'recent' ? 'Most recent' : coll.id === 'open' ? 'Tab order' : 'Manual (by name)' },
-                { value: 'name', label: 'Name' },
-                { value: 'recent', label: 'Recently opened' },
-                { value: 'status', label: 'Needs attention' },
-                { value: 'group', label: 'Group' },
-              ]}
+              options={sorts}
             />
           </div>
         )}
 
-        <div className="hm-list">
+        <KeyList className="hm-list" label="Repositories">
           {coll.paths.length === 0 && (
             <div className="hm-empty">
               {coll.id === 'fav' ? (
@@ -800,23 +868,18 @@ export default function Home({ settings, update, home, onOpenPath, onOpenDialog,
                 </>
               ) : (
                 <>
-                  <Icon name="folder" size={26} />
-                  <h2>No repositories yet</h2>
-                  <p>Scan a folder to add every repository inside it, open a single repository, or clone one from GitHub.</p>
-                  <button className="btn primary" onClick={onScan}>
-                    <Icon name="search" size={13} /> Scan a folder for repositories
-                  </button>
+                  <Icon name={coll.icon} size={26} />
+                  <h2>Nothing here yet</h2>
+                  <p>Repositories you open show up here.</p>
                 </>
               )}
             </div>
           )}
           {paths.length > 0 && (
-            <div className={`hm-colhead${!coll.group ? ' with-groups' : ''}`}>
-              <span />
-              <span />
+            <div className={`hm-colhead${cols.cls}`}>
               <span>Repository</span>
-              {!coll.group && <span>Group</span>}
-              <span>Owner</span>
+              {cols.group && <span className="hm-groups">Group</span>}
+              {cols.owner && <span className="hm-owner">Owner</span>}
               <span>Status</span>
               <span />
             </div>
@@ -843,12 +906,13 @@ export default function Home({ settings, update, home, onOpenPath, onOpenDialog,
               onAddToGroup={addToGroup}
               onNewGroup={newGroup}
               onRemoveFromGroup={removeFromGroup}
-              showGroups={!coll.group}
+              cols={cols}
+              hint={hints.get(p)}
               onOpenGroup={(gid) => select(`g:${gid}`)}
             />
           ))}
           {reorderable && paths.length > 1 && <div className="hm-hint">Drag a repository to reorder{coll.id === 'fav' ? `. Order sets the ${keys('⌃⌘1–9')} shortcuts` : ''}.</div>}
-        </div>
+        </KeyList>
       </section>
     </>
   );

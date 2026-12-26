@@ -4,7 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { app } from '../api.js';
 import { ui } from '../ui.js';
 import { basename } from '../lib/format.js';
-import { Icon, Spinner } from './common.jsx';
+import { FoldArrow, Icon, Spinner } from './common.jsx';
 import { Toggle } from './Dropdown.jsx';
 import { useGitLog, clearGitLog, mainCommand, commandLine } from '../gitLog.js';
 import { useJobs } from '../jobs.js';
@@ -37,12 +37,13 @@ function asText(e) {
 
 function Entry({ e, open, onToggle, showRepo }) {
   const tone = toneOf(e);
+  const one = e.commands.length === 1; // then its command is the row itself, in full once it's open
   return (
     <div className={`gitout-row ${tone}${open ? ' open' : ''}`}>
       <button className="gitout-sum" onClick={onToggle} title={open ? 'Hide what git printed' : 'Show what git printed'}>
-        <Icon name="chevronRight" size={11} className="gitout-chev" />
+        <FoldArrow open={open} size={11} className="gitout-chev" />
         <Icon name={toneIcon[tone]} size={13} className="gitout-icon" />
-        <span className="gitout-cmd">{commandLine(mainCommand(e))}</span>
+        <span className="gitout-cmd">{commandLine(mainCommand(e), { full: one && open })}</span>
         {e.background && <span className="gitout-tag">in the background</span>}
         <span className="gitout-meta">
           {showRepo && e.root ? `${basename(e.root)} · ` : ''}
@@ -54,20 +55,20 @@ function Entry({ e, open, onToggle, showRepo }) {
           {e.error && <div className="gitout-error">{e.error}</div>}
           {e.commands.map((c, i) => (
             <div key={i} className="gitout-c">
-              <div className="gitout-cline">
+              {!one && <div className="gitout-cline">
                 <span className="gitout-prompt">$</span>
                 <code>{commandLine(c, { full: true })}</code>
                 <span className="gitout-cmeta">
                   {c.code ? <span className="gitout-code">exit {c.code}</span> : null}
                   {took(c.ms)}
                 </span>
-              </div>
+              </div>}
               {c.output ? <pre className="gitout-out">{c.output}</pre> : <div className="gitout-quiet">No output.</div>}
             </div>
           ))}
           <div className="gitout-actions">
             <span>
-              {e.root || 'No repository'} · took {took(e.ms)}
+              {e.root || 'No repository'} · took {took(e.ms)}{one && e.commands[0].code ? ` · exit ${e.commands[0].code}` : ''}
             </span>
             <button className="btn btn-xs" onClick={() => app.copy(asText(e)).then(() => ui.toast('Copied'))}>
               <Icon name="copy" size={12} /> Copy
@@ -127,6 +128,7 @@ export default function GitOutput({ anchor, onClose, root }) {
         left: Math.max(8, Math.min(anchor.left, window.innerWidth - 8 - 640)),
         bottom: window.innerHeight - anchor.top + 4,
         maxHeight: Math.min(560, anchor.top - 12),
+        transformOrigin: '24px 100%', // grows from the status bar
       }}
     >
       <div className="gitout-head">
@@ -136,11 +138,14 @@ export default function GitOutput({ anchor, onClose, root }) {
         {root && (
           <label className="gitout-scope">
             Only {basename(root)}
-            <Toggle checked={onlyHere} onChange={setOnlyHere} />
+            <Toggle label={`Only ${basename(root)}`} checked={onlyHere} onChange={setOnlyHere} />
           </label>
         )}
         <button className="icon-btn" title="Clear the list" onClick={clearGitLog} disabled={!log.length}>
           <Icon name="trash" size={13} />
+        </button>
+        <button className="icon-btn" title="Close (Esc)" onClick={onClose}>
+          <Icon name="x" size={14} />
         </button>
       </div>
       {jobs.length > 0 && (

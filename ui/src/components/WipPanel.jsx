@@ -1,15 +1,31 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { git, bus, popupMenu } from '../api.js';
 import { ui } from '../ui.js';
-import { Icon, PathLabel, StatusBadge } from './common.jsx';
-import { keys } from '../platform.js';
+import { FoldArrow, Icon, PathLabel, StatusBadge } from './common.jsx';
+import { inBrackets, isMod, keys } from '../platform.js';
+import { emailProblem } from '../lib/names.js';
+import KeyList from './KeyList.jsx';
+import { STATUS_INFO, splitPath, whereAt } from '../lib/format.js';
+import { filterFiles, folderRows, keepSelected, selectFile } from '../lib/fileList.js';
+import { subscribeWork, workNote, workVersion } from '../lib/conflictwork.js';
 
-const drafts = new Map(); // root -> { summary, description, amend }
+const drafts = new Map(); // root -> { summary, description, amend, other, opts }
 
-export function FileRow({ file, active, onClick, onContextMenu, hoverAction }) {
+export function FileRow({ file, active, selected = active, several = false, onClick, onContextMenu, hoverAction, note, depth = null }) {
+  const { dir, name } = splitPath(file.path);
+  const status = (STATUS_INFO[file.status] || STATUS_INFO.M).label.toLowerCase();
+  const inFolder = depth != null; // its folder's row is above it
   return (
     <div
-      className={`file-row${active ? ' active' : ''}`}
+      role={inFolder ? 'treeitem' : 'option'}
+      aria-level={inFolder ? depth + 1 : undefined}
+      aria-selected={!!selected}
+      aria-label={[name, status, dir && `in ${dir.replace(/\/$/, '')}`, note].filter(Boolean).join(', ')}
+      data-key={file.path}
+      data-name={name}
+      className={`file-row${active ? ' active' : ''}${selected ? ' picked' : ''}${selected && !several ? ' solo' : ''}`}
+      style={inFolder ? { paddingLeft: 12 + depth * 14 } : undefined}
+      title={inFolder ? file.path : undefined}
       onClick={onClick}
       onContextMenu={(e) => {
         e.preventDefault();
@@ -17,18 +33,35 @@ export function FileRow({ file, active, onClick, onContextMenu, hoverAction }) {
       }}
     >
       <StatusBadge status={file.status} />
-      <PathLabel path={file.path} origPath={file.origPath} />
-      {hoverAction && (
-        <button
-          className={`file-action ${hoverAction.cls || ''}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            hoverAction.fn();
-          }}
-        >
-          {hoverAction.label}
-        </button>
-      )}
+      <PathLabel path={inFolder ? name : file.path} origPath={file.origPath} />
+      {note && <span className="file-note">{note}</span>}
+      {hoverAction && <RowButton action={hoverAction} />}
+    </div>
+  );
+}
+
+function RowButton({ action }) {
+  return (
+    <button
+      data-space=""
+      className={`file-action ${action.cls || ''}`}
+      onClick={(e) => {
+        e.stopPropagation();
+        action.fn();
+      }}
+    >
+      {action.label}
+    </button>
+  );
+}
+
+function FolderRow({ row, folded, onToggle, action }) {
+  return (
+    <div role="treeitem" aria-level={row.depth + 1} aria-expanded={!folded} aria-label={`${row.name}, ${row.files.length} file${row.files.length === 1 ? '' : 's'}`} data-key={`${row.dir}/`} data-name={row.name} className="file-row folder" style={{ paddingLeft: 12 + row.depth * 14 }} title={row.dir} onClick={onToggle}>
+      <FoldArrow open={!folded} size={11} />
+      <span className="folder-name">{row.name}</span>
+      <span className="folder-count">{row.files.length}</span>
+      <RowButton action={action} />
     </div>
   );
 }
@@ -46,7 +79,8 @@ const MIN_ROWS = 3.5;
 const WINDOW_FROM = 150;
 const OVERSCAN = 30;
 
-function FileList({ files, emptyText, row }) {
+function FileList({ files, emptyText, row, label, tree, onExtend }) {
+  const more = { role: tree ? 'tree' : 'listbox', onExtend, label };
   const ref = useRef(null);
   const [view, setView] = useState({ top: 0, h: 800 });
   const big = files.length > WINDOW_FROM;
@@ -61,58 +95,131 @@ function FileList({ files, emptyText, row }) {
   }, [big]);
   if (!big) {
     return (
-      <div className="fs-list">
+      <KeyList className="fs-list" {...more}>
         {files.length === 0 && <div className="fs-empty">{emptyText}</div>}
         {files.map(row)}
-      </div>
+      </KeyList>
     );
   }
   const first = Math.max(0, Math.floor(view.top / ROW_H) - OVERSCAN);
   const last = Math.min(files.length, Math.ceil((view.top + view.h) / ROW_H) + OVERSCAN);
   return (
-    <div className="fs-list" ref={ref} onScroll={(e) => setView({ top: e.currentTarget.scrollTop, h: e.currentTarget.clientHeight || 800 })}>
+    <KeyList className="fs-list" {...more} innerRef={ref} windowed onScroll={(e) => setView({ top: e.currentTarget.scrollTop, h: e.currentTarget.clientHeight || 800 })}>
       <div style={{ height: first * ROW_H }} />
       {files.slice(first, last).map(row)}
       <div style={{ height: (files.length - last) * ROW_H }} />
+    </KeyList>
+  );
+}
+
+const many = (n) => `${n} file${n === 1 ? '' : 's'}`;
+
+/**
+ * One list of files with its header. `all` are its files, `files` the ones the
+ * filter leaves. `sel` is what's selected here; `verb` what its button does to
+ * them ("Stage"), and `act(files)` does it.
+ */
+function FileSection({ title, kind, all, files, sel, setSel, verb, act, actAll, actions, diffSpec, openDiff, emptyText, cls, noteOf, asFolders = false, menu }) {
+  const [collapsed, setCollapsed] = useState(false);
+  const [folded, setFolded] = useState(() => new Set());
+  const rows = useMemo(() => (asFolders ? folderRows(files, folded) : files.map((file) => ({ file }))), [asFolders, files, folded]);
+  const order = useMemo(() => rows.filter((r) => r.file).map((r) => r.file.path), [rows]);
+  const picked = useMemo(() => new Set(sel ? sel.paths : []), [sel]);
+  const chosen = picked.size > 1 ? files.filter((f) => picked.has(f.path)) : [];
+  const filtered = files.length !== all.length;
+
+  // Equal shares, but a list never grows past its own content: short lists show
+  // in full and the long ones split what's left.
+  const natural = HEAD_H + Math.max(1, rows.length) * ROW_H + LIST_PAD + 1;
+  const style = collapsed ? undefined : { flex: '1 1 0', maxHeight: natural, minHeight: Math.min(natural, HEAD_H + ROW_H * MIN_ROWS + LIST_PAD) };
+  // a button on one of several selected files is about all of them
+  const targets = (f) => (chosen.length && picked.has(f.path) ? chosen : [f]);
+
+  const click = (e, f) => {
+    const toggle = isMod(e);
+    setSel(selectFile(sel, order, f.path, { toggle, range: e.shiftKey }));
+    if (!toggle && !e.shiftKey) openDiff(specOf(kind, f));
+  };
+  // ⇧↑ ⇧↓: from the row the keys were on, selected or not
+  const extend = (from, to) => setSel(selectFile(picked.has(from) ? sel : selectFile(null, order, from), order, to, { range: true }));
+  const onKeyDown = (e) => {
+    if (e.target.getAttribute('role') !== 'listbox' && e.target.getAttribute('role') !== 'tree') return;
+    if (isMod(e) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'a' && order.length) {
+      e.preventDefault();
+      setSel({ paths: files.map((f) => f.path), anchor: order[0] });
+    } else if (e.key === 'Escape' && chosen.length) {
+      // only the selection: the open diff stays
+      e.preventDefault();
+      e.stopPropagation();
+      setSel(null);
+    }
+  };
+  const label = chosen.length ? `${verb} ${chosen.length}` : filtered ? `${verb} ${files.length} shown` : `${verb} all`;
+
+  const draw = (r) =>
+    r.file ? (
+      <FileRow
+        key={r.file.path}
+        file={r.file}
+        depth={asFolders ? r.depth : null}
+        active={!!diffSpec && diffSpec.kind === kind && diffSpec.path === r.file.path}
+        selected={picked.has(r.file.path) || (!!diffSpec && !sel && diffSpec.kind === kind && diffSpec.path === r.file.path)}
+        several={chosen.length > 0}
+        onClick={(e) => click(e, r.file)}
+        onContextMenu={() => {
+          const them = targets(r.file);
+          return them.length > 1 ? actions.filesMenu(them, kind) : actions.fileMenu(r.file, kind);
+        }}
+        hoverAction={{ label: targets(r.file).length > 1 ? `${verb} ${targets(r.file).length}` : verb, cls, fn: () => act(targets(r.file)) }}
+        note={noteOf && noteOf(r.file)}
+      />
+    ) : (
+      <FolderRow
+        key={`${r.dir}/`}
+        row={r}
+        folded={folded.has(r.dir)}
+        onToggle={() =>
+          setFolded((s) => {
+            const n = new Set(s);
+            if (!n.delete(r.dir)) n.add(r.dir);
+            return n;
+          })
+        }
+        action={{ label: `${verb} ${r.files.length}`, cls, fn: () => act(r.files) }}
+      />
+    );
+
+  return (
+    <div className={`file-section ${kind}${collapsed ? ' collapsed' : ''}`} style={style} onKeyDown={onKeyDown}>
+      <div className="fs-head">
+        <button className="fs-toggle" aria-expanded={!collapsed} onClick={() => setCollapsed((c) => !c)}>
+          <FoldArrow open={!collapsed} />
+          <span className="fs-title">{chosen.length ? `${chosen.length} selected` : title}</span>
+          {!chosen.length && <span className="fs-count">{filtered ? `${files.length} of ${all.length}` : all.length}</span>}
+        </button>
+        {files.length > 0 && (
+          <div className="fs-actions">
+            {menu && (
+              <button className="icon-btn" onClick={(e) => menu(e.currentTarget, chosen)} title={`More for ${title.toLowerCase()}`} aria-label={`More for ${title.toLowerCase()}`}>
+                <Icon name="more" size={14} />
+              </button>
+            )}
+            {actAll && (
+              <button className={`btn btn-xs ${cls}`} onClick={() => (chosen.length ? act(chosen) : filtered ? act(files) : actAll())}>
+                {label}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+      {!collapsed && <FileList files={rows} tree={asFolders} onExtend={extend} label={title} emptyText={all.length ? 'No file matches the filter' : emptyText} row={draw} />}
     </div>
   );
 }
 
-function FileSection({ title, kind, files, buttons, actions, diffSpec, openDiff, emptyText, hoverAction }) {
-  const [collapsed, setCollapsed] = useState(false);
-  // Equal shares, but a list never grows past its own content: short lists show
-  // in full and the long ones split what's left.
-  const natural = HEAD_H + Math.max(1, files.length) * ROW_H + LIST_PAD + 1;
-  const style = collapsed ? undefined : { flex: '1 1 0', maxHeight: natural, minHeight: Math.min(natural, HEAD_H + ROW_H * MIN_ROWS + LIST_PAD) };
-  return (
-    <div className={`file-section ${kind}${collapsed ? ' collapsed' : ''}`} style={style}>
-      <div className="fs-head">
-        <button className="fs-toggle" onClick={() => setCollapsed((c) => !c)}>
-          <Icon name={collapsed ? 'chevronRight' : 'chevronDown'} size={12} />
-          {title}
-          <span className="fs-count">{files.length}</span>
-        </button>
-        <div className="fs-actions">{files.length > 0 && buttons}</div>
-      </div>
-      {!collapsed && (
-        <FileList
-          files={files}
-          emptyText={emptyText}
-          row={(f) => (
-            <FileRow
-              key={f.path}
-              file={f}
-              active={diffSpec && diffSpec.kind === kind && diffSpec.path === f.path}
-              onClick={() => openDiff({ kind, path: f.path, origPath: f.origPath, status: f.status, untracked: f.status === '?' })}
-              onContextMenu={() => actions.fileMenu(f, kind)}
-              hoverAction={hoverAction(f)}
-            />
-          )}
-        />
-      )}
-    </div>
-  );
-}
+// a renamed file is two paths to git
+const pathsOf = (files) => files.flatMap((f) => (f.origPath ? [f.path, f.origPath] : [f.path]));
+const specOf = (kind, f) => ({ kind, path: f.path, origPath: f.origPath, status: f.status, untracked: f.status === '?' });
 
 function splitMessage(msg) {
   const lines = (msg || '').split('\n').filter((l) => !l.startsWith('#'));
@@ -122,17 +229,28 @@ function splitMessage(msg) {
 }
 
 const DESC_MIN = 56;
+const FILTER_FROM = 15; // files before there's a filter
 const FILES_MIN = 150; // keep at least this much room for the file lists
 
-export default function WipPanel({ root, snap, actions, diffSpec, openDiff, commitHeight, setCommitHeight }) {
+export default function WipPanel({ root, snap, actions, diffSpec, openDiff, setSiblings, asFolders, setAsFolders, commitHeight, setCommitHeight }) {
   const { staged, unstaged, conflicted } = snap.status;
   const draft = drafts.get(root) || { summary: '', description: '', amend: false };
   const [summary, setSummary] = useState(draft.summary);
   const [description, setDescription] = useState(draft.description);
   const [amend, setAmend] = useState(draft.amend);
+  const [other, setOther] = useState(draft.other || null); // the message on the other side of Amend
   const [opts, setOpts] = useState(draft.opts || { noVerify: false, signoff: false });
   const [committing, setCommitting] = useState(false);
+  useSyncExternalStore(subscribeWork, workVersion);
   const descRef = useRef(null);
+  const summaryRef = useRef(null);
+  useLayoutEffect(() => {
+    const el = summaryRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const line = parseFloat(getComputedStyle(el).lineHeight) || 18;
+    el.style.height = `${Math.min(el.scrollHeight + 2, Math.round(line * 2 + 18))}px`;
+  });
   const panelRef = useRef(null);
   const boxRef = useRef(null);
   const [boxH, setBoxH] = useState(commitHeight || null);
@@ -180,11 +298,41 @@ export default function WipPanel({ root, snap, actions, diffSpec, openDiff, comm
     setCommitHeight && setCommitHeight(null);
   };
 
+  // One list at a time has a selection.
+  const [picked, setPicked] = useState(null); // { kind, paths, anchor }
+  const [query, setQuery] = useState('');
+  const lists = useMemo(() => {
+    const show = (l) => filterFiles(l, query);
+    return { conflict: show(conflicted), unstaged: show(unstaged), staged: show(staged) };
+  }, [snap.status, query]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!picked) return;
+    const kept = keepSelected(picked, lists[picked.kind].map((f) => f.path));
+    if (kept !== picked) setPicked(kept && { ...kept, kind: picked.kind });
+  }, [lists]); // eslint-disable-line react-hooks/exhaustive-deps
+  const section = (kind) => ({
+    kind,
+    files: lists[kind],
+    sel: picked && picked.kind === kind ? picked : null,
+    setSel: (s) => setPicked(s && { ...s, kind }),
+    actions,
+    diffSpec,
+    openDiff,
+  });
+
+  // What "next file" goes through: the list the open file is in, as it's shown.
+  const kind = diffSpec && lists[diffSpec.kind] ? diffSpec.kind : null;
+  useEffect(() => {
+    if (!kind) return;
+    const files = asFolders && kind !== 'conflict' ? folderRows(lists[kind]).filter((x) => x.file).map((x) => x.file) : lists[kind];
+    setSiblings(files.map((f) => specOf(kind, f)));
+  }, [kind, lists, asFolders]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const total = new Set([...staged, ...unstaged, ...conflicted].map((f) => f.path)).size;
 
   useEffect(() => {
-    drafts.set(root, { summary, description, amend, opts });
-  }, [root, summary, description, amend, opts]);
+    drafts.set(root, { summary, description, amend, other, opts });
+  }, [root, summary, description, amend, other, opts]);
 
   // Pre-fill the message git prepared for a merge / cherry-pick / revert.
   // When the operation ends some other way (Commit merge in the banner, Abort), that prefilled text goes too.
@@ -204,19 +352,23 @@ export default function WipPanel({ root, snap, actions, diffSpec, openDiff, comm
     }
   }, [snap.mergeMessage]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Amend has its own message: ticking brings up the last commit's, unticking what was there before.
   const toggleAmend = async (on) => {
+    const mine = { summary, description };
     setAmend(on);
-    if (on && !summary.trim()) {
-      try {
-        const m = splitMessage(await git.lastMessage(root));
-        setSummary(m.summary);
-        setDescription(m.description);
-      } catch {}
-    }
+    if (on && !other && summary.trim()) return; // a message is typed already: it replaces the last one
+    let next = other;
+    if (on && !next) next = await git.lastMessage(root).then(splitMessage, () => null);
+    if (!next) return;
+    setOther(mine);
+    setSummary(next.summary);
+    setDescription(next.description);
   };
 
   const mergeReady = snap.state === 'merge' && conflicted.length === 0;
-  const canCommit = !committing && conflicted.length === 0 && summary.trim().length > 0 && (staged.length > 0 || amend || mergeReady);
+  // A rebase commits by itself when it goes on, so the commit box would only be in the way.
+  const goesOn = (snap.state === 'rebase' || snap.state === 'am') && !snap.rebase?.editing && (conflicted.length > 0 || snap.resolved > 0);
+  const canCommit = !committing && !goesOn && conflicted.length === 0 && summary.trim().length > 0 && (staged.length > 0 || amend || mergeReady);
 
   let label;
   if (conflicted.length) label = 'Resolve conflicts to commit';
@@ -226,7 +378,10 @@ export default function WipPanel({ root, snap, actions, diffSpec, openDiff, comm
   else if (snap.state === 'merge') label = 'Commit merge';
   else label = `Commit changes to ${staged.length} file${staged.length === 1 ? '' : 's'}`;
 
-  const doCommit = async () => {
+  // On a branch, there's somewhere to push to (or Burl asks).
+  const canPush = canCommit && !!snap.branch && !snap.state;
+
+  const doCommit = async (thenPush = false) => {
     if (!canCommit) {
       if (!staged.length && unstaged.length && !amend) ui.toast(`Stage some changes first${keys('⇧⌘A') ? ` (${keys('⇧⌘A')} stages everything)` : ''}.`);
       return;
@@ -236,11 +391,14 @@ export default function WipPanel({ root, snap, actions, diffSpec, openDiff, comm
     const ok = await actions.commit(msg, amend, { noVerify: opts.noVerify, signoff: opts.signoff });
     setCommitting(false);
     if (ok) {
+      setOther(null);
       setSummary('');
       setDescription('');
       setAmend(false);
       setOpts((o) => ({ ...o, noVerify: false }));
       drafts.delete(root);
+      // when the server says no, the commit stays and the question is about the push
+      if (thenPush && canPush) await actions.push();
     }
   };
 
@@ -265,12 +423,44 @@ export default function WipPanel({ root, snap, actions, diffSpec, openDiff, comm
     let who = null;
     if (id && id.startsWith('p')) who = people[Number(id.slice(1))];
     if (id === 'other') {
-      const v = await ui.prompt({ title: 'Add a co-author', fields: [{ name: 'name', label: 'Name', autofocus: true }, { name: 'email', label: 'Email' }], confirmLabel: 'Add' });
+      const v = await ui.prompt({ title: 'Add a co-author', fields: [{ name: 'name', label: 'Name', autofocus: true, required: true }, { name: 'email', label: 'Email', required: true, validate: emailProblem }], confirmLabel: 'Add' });
       if (v && v.name.trim() && v.email.trim()) who = { name: v.name.trim(), email: v.email.trim() };
     }
     if (!who) return;
     const line = `Co-authored-by: ${who.name} <${who.email}>`;
     setDescription((d) => (d.includes(line) ? d : `${d.replace(/\s+$/, '')}${d.trim() ? (/(^|\n)[\w-]+: .+$/.test(d.trim()) ? '\n' : '\n\n') : ''}${line}`));
+  };
+
+  // Rare and destructive things are in a menu with their names instead of a bin beside "Stage all".
+  const sectionMenu = (kind) => async (anchor, chosen) => {
+    const n = chosen.length;
+    const id = await popupMenu(
+      [
+        { id: 'folders', label: 'Show as folders', checked: asFolders },
+        ...(n || lists[kind].length > 1 ? [{ id: 'select', label: n ? 'Select none' : 'Select all', hint: n ? undefined : '⌘A' }] : []),
+        { type: 'separator' },
+        ...(n ? [{ id: 'stash', label: `Stash ${many(n)}`, icon: 'stash' }] : []),
+        ...(kind === 'unstaged' ? [n ? { id: 'discard-some', label: `Discard changes to ${many(n)}…`, icon: 'trash', danger: true } : { id: 'discard', label: 'Discard all changes…', icon: 'trash', danger: true }] : []),
+      ],
+      anchor,
+    );
+    if (id === 'folders') return setAsFolders(!asFolders);
+    if (id === 'select') return setPicked(n ? null : { kind, paths: lists[kind].map((f) => f.path), anchor: lists[kind][0].path });
+    if (id === 'stash') return actions.stashFiles(pathsOf(chosen));
+    if (id === 'discard-some') return actions.discard(chosen);
+    if (id === 'discard') return actions.discardAll();
+  };
+
+  const commitMenu = async (anchor) => {
+    const id = await popupMenu(
+      [
+        { id: 'commit', label: amend ? 'Amend' : 'Commit', hint: '⌘↩', icon: 'commit' },
+        { id: 'push', label: amend ? 'Amend and push' : 'Commit and push', hint: '⇧⌘↩', icon: 'push', enabled: canPush },
+      ],
+      anchor,
+    );
+    if (id === 'commit') return doCommit();
+    if (id === 'push') return doCommit(true);
   };
 
   const optionsMenu = async (anchor) => {
@@ -290,12 +480,12 @@ export default function WipPanel({ root, snap, actions, diffSpec, openDiff, comm
 
   const commitRef = useRef(doCommit);
   commitRef.current = doCommit;
-  useEffect(() => bus.on('commit-now', () => commitRef.current()), []);
+  useEffect(() => bus.on('commit-now', (thenPush) => commitRef.current(!!thenPush)), []);
 
   const onKey = (e) => {
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
-      doCommit();
+      doCommit(e.shiftKey && canPush);
     }
   };
 
@@ -303,60 +493,42 @@ export default function WipPanel({ root, snap, actions, diffSpec, openDiff, comm
     <div className="wip-panel" ref={panelRef}>
       <div className="panel-header">
         <div className="ph-title">
-          {total ? `${total} file change${total === 1 ? '' : 's'}` : 'No changes'} on
+          {total ? `${total} file change${total === 1 ? '' : 's'}` : 'No changes'}
+          {snap.branch ? ' on' : ''}
           <span className="branch-chip">
-            <Icon name="branch" size={11} /> {snap.branch || 'detached HEAD'}
+            <Icon name="branch" size={11} />
+            <span>{whereAt(snap)}</span>
           </span>
         </div>
       </div>
+      {(total >= FILTER_FROM || query) && (
+        <div className="sb-filter wip-filter">
+          <Icon name="search" size={12} />
+          <input value={query} placeholder={`Filter ${total} files`} aria-label="Filter the changed files" spellCheck={false} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => {
+            if (e.key !== 'Escape' || !query) return;
+            e.preventDefault();
+            e.stopPropagation();
+            setQuery('');
+          }} />
+          {query && (
+            <button className="icon-btn" onClick={() => setQuery('')} title="Clear the filter">
+              <Icon name="x" size={11} />
+            </button>
+          )}
+        </div>
+      )}
       <div className="wip-files">
         {conflicted.length > 0 && (
-          <FileSection
-            title="Conflicts"
-            kind="conflict"
-            files={conflicted}
-            actions={actions}
-            diffSpec={diffSpec}
-            openDiff={openDiff}
-            hoverAction={(f) => ({ label: 'Mark resolved', cls: 'stage', fn: () => actions.resolve(f.path, null) })}
-          />
+          <FileSection {...section('conflict')} title="Conflicts" all={conflicted} verb="Mark resolved" cls="stage" act={(files) => files.reduce((p, f) => p.then(() => actions.resolve(f.path, null)), Promise.resolve())} noteOf={(f) => workNote(root, f.path)} />
         )}
-        <FileSection
-          title="Unstaged files"
-          kind="unstaged"
-          files={unstaged}
-          actions={actions}
-          diffSpec={diffSpec}
-          openDiff={openDiff}
-          emptyText="Nothing to stage"
-          hoverAction={(f) => ({ label: 'Stage', cls: 'stage', fn: () => actions.stage([f.path]) })}
-          buttons={
-            <>
-              <button className="btn btn-xs ghost" onClick={actions.discardAll} title="Discard all unstaged changes">
-                <Icon name="trash" size={12} />
-              </button>
-              <button className="btn btn-xs stage" onClick={actions.stageAll}>
-                Stage all changes
-              </button>
-            </>
-          }
-        />
-        <FileSection
-          title="Staged files"
-          kind="staged"
-          files={staged}
-          actions={actions}
-          diffSpec={diffSpec}
-          openDiff={openDiff}
-          emptyText="Stage files to include them in your commit"
-          hoverAction={(f) => ({ label: 'Unstage', cls: 'unstage', fn: () => actions.unstage([f.path, ...(f.origPath ? [f.origPath] : [])]) })}
-          buttons={
-            <button className="btn btn-xs unstage" onClick={actions.unstageAll}>
-              Unstage all
-            </button>
-          }
-        />
+        <FileSection {...section('unstaged')} title="Unstaged files" all={unstaged} emptyText="Nothing to stage" verb="Stage" cls="stage" act={(files) => actions.stage(files.map((f) => f.path))} actAll={actions.stageAll} asFolders={asFolders} menu={sectionMenu('unstaged')} />
+        <FileSection {...section('staged')} title="Staged files" all={staged} emptyText="Stage files to include them in your commit" verb="Unstage" cls="unstage" act={(files) => actions.unstage(pathsOf(files))} actAll={actions.unstageAll} asFolders={asFolders} menu={sectionMenu('staged')} />
       </div>
+      {goesOn ? (
+        <p className="commit-wait">
+          {conflicted.length ? `Resolve ${conflicted.length} file${conflicted.length === 1 ? '' : 's'}, then press Continue above the graph.` : 'Everything is resolved. Press Continue above the graph.'}
+        </p>
+      ) : (
       <div className={`commit-box${boxH ? ' sized' : ''}`} ref={boxRef} style={boxH ? { height: boxH } : undefined}>
         <div
           className={`commit-resize${dragging ? ' dragging' : ''}`}
@@ -380,15 +552,25 @@ export default function WipPanel({ root, snap, actions, diffSpec, openDiff, comm
           <button className="icon-btn" title="Commit options: co-author, sign-off, skip hooks" onClick={(e) => optionsMenu(e.currentTarget)}>
             <Icon name="more" size={14} />
           </button>
-          <label className="check amend">
+          <label className="check amend" title="Replace the last commit with this one">
             <input type="checkbox" checked={amend} onChange={(e) => toggleAmend(e.target.checked)} disabled={!snap.head} />
             Amend
           </label>
         </div>
+        {amend && snap.upstream && snap.ahead === 0 && (
+          <p className="amend-note">
+            <Icon name="alert" size={12} />
+            Already on {snap.upstream}. You’ll need to force push after this.
+          </p>
+        )}
         <div className="summary-wrap">
-          <input
+          {/* grows to a second line instead of hiding its end */}
+          <textarea
+            ref={summaryRef}
             className="summary-input"
+            rows={1}
             placeholder="Summary (required)"
+            aria-label="Commit summary"
             value={summary}
             spellCheck
             onChange={(e) => setSummary(e.target.value.replace(/\n/g, ' '))}
@@ -399,13 +581,23 @@ export default function WipPanel({ root, snap, actions, diffSpec, openDiff, comm
               } else onKey(e);
             }}
           />
-          <span className={`summary-count${summary.length > 72 ? ' over' : ''}`}>{72 - summary.length}</span>
+          {summary.length >= 50 && (
+            <span className={`summary-count${summary.length > 72 ? ' over' : ''}`} title="Most tools cut summaries after 72 characters">
+              {72 - summary.length}
+            </span>
+          )}
         </div>
-        <textarea ref={descRef} className="desc-input" placeholder="Description" value={description} spellCheck onChange={(e) => setDescription(e.target.value)} onKeyDown={onKey} />
-        <button className={`btn commit-btn${canCommit ? ' primary' : ''}`} disabled={!canCommit} onClick={doCommit} title={keys('⌘↩')}>
-          {committing ? 'Committing…' : label}
-        </button>
+        <textarea ref={descRef} className="desc-input" placeholder="Description" aria-label="Commit description" value={description} spellCheck onChange={(e) => setDescription(e.target.value)} onKeyDown={onKey} />
+        <div className="commit-split">
+          <button className={`btn commit-btn${canCommit ? ' primary' : ''}`} disabled={!canCommit} onClick={() => doCommit()} title={keys('⌘↩')}>
+            {committing ? 'Committing…' : label}
+          </button>
+          <button className={`btn commit-caret${canCommit ? ' primary' : ''}`} disabled={!canCommit} onClick={(e) => commitMenu(e.currentTarget)} title={`Commit and push${inBrackets('⇧⌘↩')}`} aria-label="More ways to commit" aria-haspopup="menu">
+            <Icon name="chevronDown" size={13} />
+          </button>
+        </div>
       </div>
+      )}
     </div>
   );
 }

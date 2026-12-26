@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useContext, useEffect, useId, useState } from 'react';
 import { app, git } from '../api.js';
 import { ui } from '../ui.js';
 import { current } from '../current.js';
@@ -6,8 +6,8 @@ import AccountsSettings from './Accounts.jsx';
 import ShortcutSettings from './ShortcutSettings.jsx';
 import { shortcutsPaused } from '../shortcutStore.js';
 import { Icon, Spinner } from './common.jsx';
-import { Select, Toggle } from './Dropdown.jsx';
-import { COLUMN_DEFS, DEFAULT_COLUMNS, resolveColumns } from '../lib/columns.js';
+import { LabelledBy, Select as AnySelect, Toggle } from './Dropdown.jsx';
+import { useDialog } from '../lib/dialogs.js';
 import { THEMES, ACCENTS, derive, findTheme, currentTheme } from '../theme.js';
 import { isMac, isWindows, keys, systemName } from '../platform.js';
 
@@ -20,6 +20,9 @@ const SECTIONS = [
   { id: 'shortcuts', label: 'Shortcuts', icon: 'keyboard' },
 ];
 
+// Every dropdown and field here is as wide as the others.
+const Select = (p) => <AnySelect width={240} {...p} />;
+
 // How GPG asks for a passphrase on each system.
 const PINENTRY = () =>
   isMac ? 'pinentry-mac (brew install pinentry-mac)' : isWindows ? 'Gpg4win’s pinentry (gpg4win.org)' : 'your desktop’s pinentry (for example pinentry-gnome3)';
@@ -31,6 +34,7 @@ const GIT_KEYS = ['user.name', 'user.email', 'commit.gpgsign', 'gpg.format', 'us
 function TextSetting({ value, placeholder, onSave, width = 240, mono }) {
   const [v, setV] = useState(value || '');
   useEffect(() => setV(value || ''), [value]);
+  const labelId = useContext(LabelledBy);
   const save = () => (v.trim() !== (value || '') ? onSave(v.trim()) : null);
   return (
     <input
@@ -38,6 +42,7 @@ function TextSetting({ value, placeholder, onSave, width = 240, mono }) {
       style={{ width }}
       value={v}
       placeholder={placeholder}
+      aria-labelledby={labelId}
       spellCheck={false}
       onChange={(e) => setV(e.target.value)}
       onBlur={save}
@@ -81,8 +86,8 @@ function GitSettings() {
       {repo && local && (
         <Row label={`Only in ${repo.split('/').pop()}`} hint="Use a different name and email for this repository (for example a work address). Leave empty to use the ones above.">
           <div className="pref-stack">
-            <TextSetting value={local['local:user.name']} placeholder={g['user.name'] || 'Name'} onSave={(v) => set('local', 'user.name', v)} width={200} />
-            <TextSetting value={local['local:user.email']} placeholder={g['user.email'] || 'Email'} onSave={(v) => set('local', 'user.email', v)} width={200} />
+            <TextSetting value={local['local:user.name']} placeholder={g['user.name'] || 'Name'} onSave={(v) => set('local', 'user.name', v)} />
+            <TextSetting value={local['local:user.email']} placeholder={g['user.email'] || 'Email'} onSave={(v) => set('local', 'user.email', v)} />
           </div>
         </Row>
       )}
@@ -90,21 +95,24 @@ function GitSettings() {
       <Row label="Sign commits" hint={`Adds a verified signature to every commit. GPG keys ask for their passphrase through ${PINENTRY()}; SSH keys use your ssh-agent, and Burl asks for the passphrase if the key isn’t loaded.`}>
         <Toggle checked={signing} onChange={(on) => set('global', 'commit.gpgsign', on ? 'true' : null)} />
       </Row>
-      <Row label="Signature type">
-        <Select
-          value={format}
-          width={200}
-          onChange={(v) => set('global', 'gpg.format', v === 'openpgp' ? null : v)}
-          options={[
-            { value: 'openpgp', label: 'GPG (OpenPGP)' },
-            { value: 'ssh', label: 'SSH key' },
-            { value: 'x509', label: 'X.509 (S/MIME)' },
-          ]}
-        />
-      </Row>
-      <Row label="Signing key" hint={format === 'ssh' ? 'The path to your public key, e.g. ~/.ssh/id_ed25519.pub' : 'Your GPG key ID. Leave empty to pick it by your email.'}>
-        <TextSetting value={g['user.signingkey']} placeholder={format === 'ssh' ? '~/.ssh/id_ed25519.pub' : 'Key ID'} onSave={(v) => set('global', 'user.signingkey', v)} mono />
-      </Row>
+      {signing && (
+        <>
+          <Row label="Signature type">
+            <Select
+              value={format}
+              onChange={(v) => set('global', 'gpg.format', v === 'openpgp' ? null : v)}
+              options={[
+                { value: 'openpgp', label: 'GPG (OpenPGP)' },
+                { value: 'ssh', label: 'SSH key' },
+                { value: 'x509', label: 'X.509 (S/MIME)' },
+              ]}
+            />
+          </Row>
+          <Row label="Signing key" hint={format === 'ssh' ? 'The path to your public key, e.g. ~/.ssh/id_ed25519.pub' : 'Your GPG key ID. Leave empty to pick it by your email.'}>
+            <TextSetting value={g['user.signingkey']} placeholder={format === 'ssh' ? '~/.ssh/id_ed25519.pub' : 'Key ID'} onSave={(v) => set('global', 'user.signingkey', v)} mono />
+          </Row>
+        </>
+      )}
       <h3 className="pref-sub">Defaults</h3>
       <Row label="Clean up deleted remote branches" hint="When fetching, forget remote branches that were deleted on the server (fetch.prune).">
         <Toggle checked={g['fetch.prune'] === 'true'} onChange={(on) => set('global', 'fetch.prune', on ? 'true' : null)} />
@@ -116,7 +124,7 @@ function GitSettings() {
         <Toggle checked={/diff3/.test(g['merge.conflictStyle'] || '')} onChange={(on) => set('global', 'merge.conflictStyle', on ? 'zdiff3' : null)} />
       </Row>
       <Row label="First branch in new repositories" hint="init.defaultBranch">
-        <TextSetting value={g['init.defaultBranch']} placeholder="main" onSave={(v) => set('global', 'init.defaultBranch', v)} width={140} />
+        <TextSetting value={g['init.defaultBranch']} placeholder="main" onSave={(v) => set('global', 'init.defaultBranch', v)} />
       </Row>
     </>
   );
@@ -197,13 +205,16 @@ function AboutBurl() {
 }
 
 function Row({ label, hint, children }) {
+  const id = useId();
   return (
     <div className="pref-row">
       <div className="pref-label">
-        <div>{label}</div>
+        <div id={id}>{label}</div>
         {hint && <div className="pref-hint">{hint}</div>}
       </div>
-      <div className="pref-control">{children}</div>
+      <div className="pref-control">
+        <LabelledBy.Provider value={id}>{children}</LabelledBy.Provider>
+      </div>
     </div>
   );
 }
@@ -304,11 +315,11 @@ function Appearance({ settings, update }) {
         <div className="follow-pickers">
           <div>
             <span className="pref-hint">Light mode uses</span>
-            <Select value={settings.themeLight || 'light-modern'} width={200} onChange={(v) => update({ themeLight: v })} options={cards.map((t) => ({ value: t.id, label: t.name }))} />
+            <Select value={settings.themeLight || 'light-modern'} onChange={(v) => update({ themeLight: v })} options={cards.map((t) => ({ value: t.id, label: t.name }))} />
           </div>
           <div>
             <span className="pref-hint">Dark mode uses</span>
-            <Select value={settings.themeDark || 'dark-modern'} width={200} onChange={(v) => update({ themeDark: v })} options={cards.map((t) => ({ value: t.id, label: t.name }))} />
+            <Select value={settings.themeDark || 'dark-modern'} onChange={(v) => update({ themeDark: v })} options={cards.map((t) => ({ value: t.id, label: t.name }))} />
           </div>
         </div>
       )}
@@ -395,7 +406,6 @@ function Appearance({ settings, update }) {
       <Row label="Interface size" hint="Scales all text and controls.">
         <Select
           value={Number(settings.uiZoom) || 1}
-          width={160}
           onChange={(v) => update({ uiZoom: v })}
           options={[
             { value: 0.9, label: 'Small (90%)' },
@@ -409,32 +419,33 @@ function Appearance({ settings, update }) {
   );
 }
 
-export default function Preferences({ settings, update, accounts, onAccountsChanged, initialSection = 'general', onClose }) {
-  // 'github' was this section's name before accounts on other hosts.
-  const [section, setSection] = useState(initialSection === 'github' ? 'accounts' : initialSection);
+export default function Preferences({ settings, update, accounts, onAccountsChanged, initialSection = 'last', onColumns, onClose }) {
+  // 'github' was this section's name before accounts on other hosts. 'last' is the page used last, or the first one.
+  const [section, setSection] = useState(() => {
+    const id = { github: 'accounts', last: settings.settingsPage }[initialSection] || initialSection;
+    return SECTIONS.some((s) => s.id === id) ? id : SECTIONS[0].id;
+  });
+  const go = (id) => {
+    setSection(id);
+    update({ settingsPage: id });
+  };
   const [editors, setEditors] = useState([]);
-  const cols = resolveColumns(settings.columns);
 
   useEffect(() => {
     app.editors().then(setEditors).catch(() => {});
-    const onKey = (e) => {
-      // Esc while a new shortcut is being pressed cancels that, not Settings
-      if (e.key === 'Escape' && !document.querySelector('.popover') && !shortcutsPaused()) {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [onClose]);
+  }, []);
+  // Esc while a new shortcut is being pressed cancels that, not Settings
+  const d = useDialog(onClose, { busy: shortcutsPaused });
 
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="prefs" role="dialog" aria-modal="true">
+      <div className="prefs" {...d.props}>
         <nav className="prefs-nav">
-          <div className="prefs-title">Settings</div>
+          <div className="prefs-title" id={d.titleId} role="heading" aria-level={1}>
+            Settings
+          </div>
           {SECTIONS.map((s) => (
-            <button key={s.id} className={`prefs-tab${section === s.id ? ' on' : ''}`} onClick={() => setSection(s.id)}>
+            <button key={s.id} className={`prefs-tab${section === s.id ? ' on' : ''}`} aria-current={section === s.id ? 'page' : undefined} onClick={() => go(s.id)}>
               <Icon name={s.icon} size={14} /> {s.label}
             </button>
           ))}
@@ -471,13 +482,11 @@ export default function Preferences({ settings, update, accounts, onAccountsChan
                     { value: 'ff-only', label: 'Fast-forward only' },
                     { value: 'rebase', label: 'Rebase' },
                   ]}
-                  width={260}
                 />
               </Row>
               <Row label="Editor / IDE" hint={`The Editor button${keys('⇧⌘E') ? ` and ${keys('⇧⌘E')}` : ''} open${keys('⇧⌘E') ? '' : 's'} repositories here. Files you open from a diff use it too.`}>
                 <Select
                   value={settings.editor || 'default'}
-                  width={240}
                   onChange={async (v) => {
                     if (v === '__choose') {
                       const c = await app.chooseEditorApp();
@@ -522,12 +531,11 @@ export default function Preferences({ settings, update, accounts, onAccountsChan
           {section === 'graph' && (
             <>
               <h2>Commit graph</h2>
-              <p className="pref-hint">You can also drag column edges in the graph header to resize, or use the ⚙ button there.</p>
-              {COLUMN_DEFS.filter((d) => !d.flex).map((d) => (
-                <Row key={d.id} label={`${d.label} column`}>
-                  <Toggle checked={cols[d.id].show} onChange={(on) => update({ columns: { ...cols, [d.id]: { ...cols[d.id], show: on } } })} />
-                </Row>
-              ))}
+              <Row label="Columns" hint={onColumns ? 'Which columns show and how wide they are. This menu is also behind the gear at the right of the graph’s header.' : 'Open a repository to choose which columns show and how wide they are.'}>
+                <button className="btn" disabled={!onColumns} onClick={onColumns}>
+                  Choose columns…
+                </button>
+              </Row>
               <Row label="Commit description" hint="Show the first line of the commit body next to the summary, dimmed.">
                 <Toggle checked={settings.showDescription !== false} onChange={(on) => update({ showDescription: on })} />
               </Row>
@@ -540,16 +548,6 @@ export default function Preferences({ settings, update, accounts, onAccountsChan
                     { value: 'absolute', label: 'Absolute (Nov 9, 11:08 AM)' },
                   ]}
                 />
-              </Row>
-              <Row label="Column widths">
-                <button
-                  className="btn btn-sm"
-                  onClick={() =>
-                    update({ columns: Object.fromEntries(Object.keys(DEFAULT_COLUMNS).map((id) => [id, { ...cols[id], width: DEFAULT_COLUMNS[id].width }])) })
-                  }
-                >
-                  Reset widths
-                </button>
               </Row>
             </>
           )}

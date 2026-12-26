@@ -2,7 +2,7 @@
 //! cherry-pick, revert, stash apply, patches) report `{ conflicts: true }`
 //! instead of failing, so the interface can show the conflict banner.
 
-use super::read::{git_dir, head_hash, parse_github_slug, parse_name_status, remotes, repo_root, repo_state, status};
+use super::read::{git_dir, head_hash, parse_github_slug, parse_name_status, push_loss, push_target, remotes, repo_root, repo_state, status};
 use super::{out, out_ok, run, safe_join, sh_path, GitError, Opts, R};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -58,6 +58,10 @@ pub fn unstage(root: &Path, paths: &[String]) -> R<()> {
     run(root, &args, Opts::default()).map(|_| ())
 }
 
+/// The largest file that is copied aside before it's overwritten, and the most copied at once.
+const BACKUP_FILE_MAX: u64 = 50 * 1024 * 1024;
+const BACKUP_TOTAL_MAX: u64 = 500 * 1024 * 1024;
+
 /// Copies of the files a discard is about to overwrite, so it can be undone.
 /// `files`: [{path, status}] from the unstaged list. Returns the backup's folder name.
 fn backup(root: &Path, files: &[(String, String)], backups: Option<&Path>) -> Option<String> {
@@ -73,7 +77,7 @@ fn backup(root: &Path, files: &[(String, String)], backups: Option<&Path>) -> Op
             continue;
         }
         let Ok(meta) = std::fs::symlink_metadata(&src) else { continue };
-        if !meta.is_file() || meta.len() > 50 * 1024 * 1024 || total + meta.len() > 500 * 1024 * 1024 {
+        if !meta.is_file() || meta.len() > BACKUP_FILE_MAX || total + meta.len() > BACKUP_TOTAL_MAX {
             manifest.push(json!({ "path": path, "kind": "skipped" }));
             continue;
         }
@@ -84,6 +88,8 @@ fn backup(root: &Path, files: &[(String, String)], backups: Option<&Path>) -> Op
         if std::fs::copy(&src, &dst).is_ok() {
             total += meta.len();
             manifest.push(json!({ "path": path, "kind": "file" }));
+        } else {
+            manifest.push(json!({ "path": path, "kind": "skipped" }));
         }
     }
     std::fs::create_dir_all(&target).ok()?;
@@ -118,13 +124,35 @@ pub fn discard_all(root: &Path, backups: Option<&Path>) -> R<Value> {
     Ok(json!({ "backup": id }))
 }
 
-/// Puts discarded files back.
-pub fn restore_backup(root: &Path, backups: &Path, id: &str) -> R<Value> {
-    if id.contains('/') || id.contains("..") {
+fn backup_manifest(backups: &Path, id: &str) -> R<(PathBuf, Value)> {
+    if id.contains('/') || id.contains('\\') || id.contains("..") {
         return Err(GitError::msg("Bad backup."));
     }
     let dir = backups.join(id);
-    let manifest: Value = serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).map_err(|_| GitError::msg("That backup is gone."))?).map_err(|_| GitError::msg("That backup is damaged."))?;
+    let manifest = serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).map_err(|_| GitError::msg("That backup is gone."))?).map_err(|_| GitError::msg("That backup is damaged."))?;
+    Ok((dir, manifest))
+}
+
+/// Refuses when a file in the backup has been worked on since: putting the copy back would lose that.
+/// (After a discard or a hard reset, those files are clean or gone.)
+fn check_untouched(root: &Path, backups: &Path, id: &str) -> R<()> {
+    let (_, manifest) = backup_manifest(backups, id)?;
+    let st = status(root)?;
+    let touched = |p: &str| st.unstaged.iter().chain(&st.staged).chain(&st.conflicted).any(|f| f["path"].as_str() == Some(p));
+    let changed: Vec<String> = manifest["files"].as_array().into_iter().flatten().filter_map(|f| f["path"].as_str()).filter(|p| touched(p)).map(String::from).collect();
+    match changed.as_slice() {
+        [] => Ok(()),
+        [one] => Err(GitError::msg(format!("{one} has changed since.")).with_code("CHANGED_SINCE")),
+        [one, rest @ ..] => Err(GitError::msg(format!("{one} and {} more have changed since.", rest.len())).with_code("CHANGED_SINCE")),
+    }
+}
+
+/// Puts discarded files back. `careful`: not over anything changed since.
+pub fn restore_backup(root: &Path, backups: &Path, id: &str, careful: bool) -> R<Value> {
+    if careful {
+        check_untouched(root, backups, id)?;
+    }
+    let (dir, manifest) = backup_manifest(backups, id)?;
     let mut restored = 0;
     let mut skipped = 0;
     for f in manifest["files"].as_array().cloned().unwrap_or_default() {
@@ -183,9 +211,16 @@ pub fn commit(root: &Path, message: &str, opts: &Value) -> R<()> {
 fn signing_hint(mut e: GitError) -> GitError {
     let all = format!("{}\n{}", e.stderr, e.message);
     if all.contains("gpg failed to sign") || all.contains("failed to write commit object") && all.contains("gpg") {
-        e.message = "Git couldn’t sign the commit with GPG. If GPG asks for a passphrase in Terminal, install pinentry-mac (brew install pinentry-mac) and add “pinentry-program $(which pinentry-mac)” to ~/.gnupg/gpg-agent.conf. Or turn off commit signing in Preferences › Git.".into();
+        let ask = if cfg!(target_os = "macos") {
+            "If GPG asks for a passphrase in Terminal, install pinentry-mac (brew install pinentry-mac) and add “pinentry-program $(which pinentry-mac)” to ~/.gnupg/gpg-agent.conf."
+        } else if cfg!(windows) {
+            "If your key has a passphrase, install Gpg4win (gpg4win.org): it can ask for it in a window."
+        } else {
+            "If your key has a passphrase, install a graphical pinentry (for example pinentry-gnome3) so GPG can ask for it in a window."
+        };
+        e.message = format!("Git couldn’t sign the commit with GPG. {ask} Or turn off commit signing in Settings › Git.");
     } else if all.contains("ssh-keygen") || all.contains("Couldn't load public key") || all.contains("No private key found") {
-        e.message = "Git couldn’t sign the commit with your SSH key. Check user.signingkey in Preferences › Git, and that the key is loaded (ssh-add).".into();
+        e.message = "Git couldn’t sign the commit with your SSH key. Check user.signingkey in Settings › Git, and that the key is loaded (ssh-add).".into();
     }
     e
 }
@@ -545,6 +580,71 @@ pub fn reset(root: &Path, hash: &str, mode: &str) -> R<()> {
     quiet(root, &["reset", &format!("--{mode}"), hash])
 }
 
+/// Every tracked file a hard reset would overwrite or delete, with "D" for those not on disk.
+fn tracked_changes(root: &Path) -> R<Vec<(String, String)>> {
+    let st = status(root)?;
+    let mut paths: Vec<String> = vec![];
+    for f in st.staged.iter().chain(&st.unstaged).chain(&st.conflicted) {
+        if f["status"] == "?" {
+            continue;
+        }
+        for k in ["path", "origPath"] {
+            if let Some(p) = f[k].as_str().filter(|p| !paths.iter().any(|x| x == p)) {
+                paths.push(p.to_string());
+            }
+        }
+    }
+    paths.into_iter().map(|p| Ok((p.clone(), if safe_join(root, &p)?.symlink_metadata().is_ok() { "M".into() } else { "D".into() }))).collect()
+}
+
+/// What a hard reset would touch: how many files with uncommitted changes, and which are too big to put aside.
+pub fn reset_preview(root: &Path) -> R<Value> {
+    let files = tracked_changes(root)?;
+    let mut total = 0;
+    let mut too_big = vec![];
+    for (p, _) in files.iter().filter(|f| f.1 != "D") {
+        let Ok(m) = safe_join(root, p)?.symlink_metadata() else { continue };
+        if !m.is_file() || m.len() > BACKUP_FILE_MAX || total + m.len() > BACKUP_TOTAL_MAX {
+            too_big.push(p.clone());
+        } else {
+            total += m.len();
+        }
+    }
+    Ok(json!({ "files": files.len(), "tooBig": too_big }))
+}
+
+/// A hard reset that first puts uncommitted changes aside. `accepted`: files the user agreed to lose
+/// (too big to copy). When anything else can't be copied, nothing is reset.
+pub fn reset_hard(root: &Path, hash: &str, accepted: &[String], backups: &Path) -> R<Value> {
+    let files = tracked_changes(root)?;
+    let mut id = None;
+    if !files.is_empty() {
+        let failed = || GitError::msg("Your uncommitted changes couldn’t be put aside, so nothing was reset. Commit or stash them, then try again.");
+        let b = backup(root, &files, Some(backups)).ok_or_else(failed)?;
+        let (dir, manifest) = backup_manifest(backups, &b)?;
+        let lost = manifest["files"].as_array().into_iter().flatten().any(|f| f["kind"] == "skipped" && !accepted.iter().any(|a| Some(a.as_str()) == f["path"].as_str()));
+        if lost {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(failed());
+        }
+        id = Some(b);
+    }
+    reset(root, hash, "hard")?;
+    Ok(json!({ "backup": id }))
+}
+
+/// Takes a hard reset back: the branch, then the uncommitted changes (unstaged).
+pub fn undo_reset_hard(root: &Path, hash: &str, backups: &Path, id: Option<&str>) -> R<Value> {
+    if let Some(id) = id {
+        check_untouched(root, backups, id)?;
+    }
+    reset(root, hash, "keep")?;
+    match id {
+        Some(id) => restore_backup(root, backups, id, false),
+        None => Ok(json!({ "restored": 0, "skipped": 0 })),
+    }
+}
+
 pub fn abort_operation(root: &Path) -> R<()> {
     match repo_state(&git_dir(root)?) {
         Some(state) => quiet(root, &[state, "--abort"]),
@@ -570,14 +670,27 @@ pub fn skip_rebase_commit(root: &Path) -> R<Value> {
     conflict_aware(root, &[state, "--skip"])
 }
 
-/// side: "ours" | "theirs" take that side; "delete" removes the file; anything else marks it resolved as it is.
-pub fn resolve_conflict(root: &Path, file: &str, side: Option<&str>) -> R<()> {
+/// A line git writes around a conflict: "<<<<<<< name" or ">>>>>>> name".
+fn has_conflict_markers(bytes: &[u8]) -> bool {
+    if bytes.iter().take(8000).any(|&c| c == 0) {
+        return false; // a binary file has no lines to look at
+    }
+    let marker = |l: &[u8]| (l.starts_with(b"<<<<<<<") || l.starts_with(b">>>>>>>")) && matches!(l.get(7), None | Some(b' ' | b'\r'));
+    bytes.split(|&c| c == b'\n').any(marker)
+}
+
+/// side: "ours" | "theirs" take that side; "delete" removes the file; anything else marks it resolved as it is,
+/// which is refused while it still has conflict markers unless `force`.
+pub fn resolve_conflict(root: &Path, file: &str, side: Option<&str>, force: bool) -> R<()> {
     match side {
         Some("ours") | Some("theirs") => {
             quiet(root, &["checkout", &format!("--{}", side.unwrap()), "--", file])?;
             quiet(root, &["add", "--", file])
         }
         Some("delete") => quiet(root, &["rm", "-q", "--", file]),
+        _ if !force && std::fs::read(safe_join(root, file)?).is_ok_and(|b| has_conflict_markers(&b)) => {
+            Err(GitError::msg(format!("{file} still has conflict markers.")).with_code("MARKERS_LEFT"))
+        }
         _ => quiet(root, &["add", "--", file]),
     }
 }
@@ -703,26 +816,28 @@ pub fn pull(root: &Path, mode: &str, progress: Progress, background: bool) -> R<
     }
 }
 
+/// Fetches the branch a forced push of `local` would replace, then says what that would remove.
+/// When the fetch fails so does this: never force push on old information.
+pub fn check_force_push(root: &Path, local: &str, upstream: Option<&str>, progress: Progress) -> R<Value> {
+    let (remote, _, _) = push_target(root, local, upstream)?;
+    run(root, &["fetch", "--progress", &remote], Opts { progress, ..Default::default() })?;
+    push_loss(root, local, upstream)
+}
+
+/// An ordinary push of the current branch. Forced ones name their branch and what it must
+/// still be on the server: `push_branch`.
 pub fn push(root: &Path, opts: &Value, progress: Progress) -> R<Value> {
-    let force = opts.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
     let remote = opts.get("remote").and_then(|v| v.as_str());
     let st = status(root)?;
     let branch = st.branch.head.clone().ok_or_else(|| GitError::msg("You are not on a branch (detached HEAD). Create a branch first, then push it."))?;
     if st.branch.upstream.is_some() && remote.is_none() {
-        let mut args = vec!["push", "--progress"];
-        if force {
-            args.push("--force-with-lease");
-        }
-        run(root, &args, Opts { progress, ..Default::default() })?;
+        run(root, &["push", "--progress"], Opts { progress, ..Default::default() })?;
         return Ok(json!({ "setUpstream": false }));
     }
     let list = remotes(root)?;
     let target = remote.map(String::from).or_else(|| if list.iter().any(|r| r == "origin") { Some("origin".into()) } else { list.first().cloned() });
     let target = target.ok_or_else(|| GitError::msg("This repository has no remote. Add one first (Remote > +).").with_code("NO_REMOTE"))?;
     let mut args: Vec<String> = vec!["push".into(), "--progress".into(), "-u".into()];
-    if force {
-        args.push("--force-with-lease".into());
-    }
     args.push(target.clone());
     args.push(format!("refs/heads/{branch}:refs/heads/{branch}"));
     run(root, &args, Opts { progress, ..Default::default() })?;
@@ -730,12 +845,15 @@ pub fn push(root: &Path, opts: &Value, progress: Progress) -> R<Value> {
 }
 
 /// Pushes one local branch to a branch of any name on a remote.
-/// `opts`: `force` (with lease: refused if the remote moved since the last fetch), `setUpstream`.
+/// `opts`: `setUpstream`; `force` with `expect`, the commit the branch is on there: git refuses
+/// if it has moved on, even when a background fetch has already seen the newer commits.
 pub fn push_branch(root: &Path, remote: &str, local: &str, remote_branch: &str, opts: &Value, progress: Progress) -> R<()> {
     let flag = |k: &str| opts.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
     let mut args: Vec<String> = vec!["push".into(), "--progress".into()];
     if flag("force") {
-        args.push("--force-with-lease".into());
+        let expect = opts.get("expect").and_then(|v| v.as_str()).filter(|h| h.len() >= 40 && h.chars().all(|c| c.is_ascii_hexdigit()));
+        let expect = expect.ok_or_else(|| GitError::msg("A force push has to say which commit it replaces."))?;
+        args.push(format!("--force-with-lease=refs/heads/{remote_branch}:{expect}"));
     }
     if flag("setUpstream") {
         args.push("-u".into());

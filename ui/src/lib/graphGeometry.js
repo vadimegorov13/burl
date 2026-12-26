@@ -51,3 +51,42 @@ export function timeGaps(rows, now = Date.now() / 1000) {
   }
   return out;
 }
+
+export const MSG_ROOM = 240; // the commit message keeps at least this much
+export const REFS_FOLD = 92; // a Branch / Tag column narrower than this shows one tile a row
+export const REFS_TILE = 44; // wide enough for that tile
+export const SHORT_DATE = 60;
+const GRAPH_MIN = 32;
+
+/**
+ * The widths to draw the graph's columns at when `available` px can't hold them
+ * all beside a readable message: `want` is each column's own width, 0 when it's
+ * hidden. The least needed goes first: SHA and author, a wide Branch / Tag, the
+ * long dates, then the graph's lanes close up, and last both fold.
+ */
+export function fitColumns(want, available, lanes) {
+  const w = { ...want, shortDate: false };
+  const spare = () => available - MSG_ROOM - (w.refs + w.graph + w.author + w.date + w.sha);
+  const narrow = (id, min) => {
+    if (w[id] > min) w[id] = Math.max(min, w[id] + Math.min(0, spare()));
+  };
+  if (!available || spare() >= 0) return w;
+  w.sha = 0;
+  if (spare() >= 0) return w;
+  w.author = 0;
+  narrow('refs', REFS_FOLD);
+  if (spare() >= 0) return w;
+  if (w.date > SHORT_DATE) {
+    w.date = SHORT_DATE;
+    w.shortDate = true;
+    // the room that frees goes back to the branch names
+    if (want.refs > REFS_FOLD) w.refs = Math.min(want.refs, w.refs + Math.max(0, spare()));
+  }
+  narrow('graph', PAD * 2 + LANE_W + MIN_STEP * (Math.max(1, lanes) - 1));
+  if (spare() >= 0) return w;
+  if (w.refs > REFS_TILE) w.refs = REFS_TILE;
+  w.graph = Math.min(want.graph, w.graph + Math.max(0, spare()));
+  narrow('graph', GRAPH_MIN);
+  if (spare() < 0) w.date = 0; // only a zoomed-in small window gets this far
+  return w;
+}

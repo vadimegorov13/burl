@@ -1,44 +1,24 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { git, app } from '../api.js';
+import { createPortal } from 'react-dom';
+import { git, app, popupMenu } from '../api.js';
 import { ui } from '../ui.js';
-import { Icon, Spinner } from './common.jsx';
-import { parseConflicts } from '../lib/conflicts.js';
+import { scrollBehavior } from '../lib/motion.js';
+import { FoldArrow, Icon, Spinner } from './common.jsx';
+import { parseConflicts, resolvedLines, buildResult } from '../lib/conflicts.js';
+import { keepWork, recallWork, forgetWork } from '../lib/conflictwork.js';
 
-const CHOICES = [
-  { id: 'ours', label: 'Current', title: 'Keep the current side' },
-  { id: 'theirs', label: 'Incoming', title: 'Keep the incoming side' },
-  { id: 'ours-theirs', label: 'Both', title: 'Current, then incoming' },
-  { id: 'theirs-ours', label: 'Both ↕', title: 'Incoming, then current' },
-];
+/** A branch name or a commit's subject, short enough for a button or a menu. */
+const brief = (s, n = 40) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
+const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
-function resolvedLines(c, choice, custom) {
-  switch (choice) {
-    case 'ours': return c.ours;
-    case 'theirs': return c.theirs;
-    case 'ours-theirs': return [...c.ours, ...c.theirs];
-    case 'theirs-ours': return [...c.theirs, ...c.ours];
-    case 'base': return c.base || [];
-    case 'custom': return (custom || '').split('\n');
-    default: return null;
-  }
-}
-
-function buildResult(parsed, choices, customs) {
-  const out = [];
-  let unresolved = 0;
-  parsed.parts.forEach((p, i) => {
-    if (p.type === 'text') out.push(...p.lines);
-    else {
-      const r = resolvedLines(p, choices[i], customs[i]);
-      if (r) out.push(...r);
-      else {
-        unresolved++;
-        out.push(`<<<<<<< ${p.oursLabel}`, ...p.ours, '=======', ...p.theirs, `>>>>>>> ${p.theirsLabel}`);
-      }
-    }
-  });
-  return { text: out.join('\n') + (parsed.trailingNewline ? '\n' : ''), unresolved };
-}
+const wayLabels = (labels) => ({
+  ours: brief(labels.ours),
+  theirs: brief(labels.theirs),
+  'ours-theirs': `Both, ${brief(labels.ours, 28)} first`,
+  'theirs-ours': `Both, ${brief(labels.theirs, 28)} first`,
+  base: 'The original, from before both',
+  custom: 'Your own version',
+});
 
 function Lines({ lines, hl, cls, empty }) {
   if (!lines.length) return <div className={`ce-lines ${cls} empty`}>{empty}</div>;
@@ -71,6 +51,21 @@ function Context({ lines, hl, edge }) {
   );
 }
 
+/** What a choice left out: one line, opened by a click. */
+function LeftOut({ lines, from, hl }) {
+  const [open, setOpen] = useState(false);
+  if (!lines.length) return null;
+  return (
+    <>
+      <button className="ce-left-out" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        <FoldArrow open={open} />
+        Left out: {plural(lines.length, 'line')} from {from}
+      </button>
+      {open && <Lines lines={lines} hl={hl} cls="ctx" />}
+    </>
+  );
+}
+
 /** Whole-file choices for files that can't be merged as text (binary, or deleted on one side). */
 function WholeFile({ info, labels, path, actions, onDone }) {
   const oursGone = info.ours == null;
@@ -82,8 +77,7 @@ function WholeFile({ info, labels, path, actions, onDone }) {
   else if (binary) message = 'This is a binary file, so the two versions can’t be combined line by line. Keep one of them.';
   else message = 'Pick the version to keep.';
   const act = async (side) => {
-    await actions.resolve(path, side);
-    onDone();
+    if (await actions.resolve(path, side)) onDone();
   };
   return (
     <div className="ce-whole">
@@ -92,12 +86,12 @@ function WholeFile({ info, labels, path, actions, onDone }) {
       <div className="row-gap">
         {!oursGone && (
           <button className="btn" onClick={() => act('ours')}>
-            Keep {labels.ours}’s version
+            Use the version from {brief(labels.ours)}
           </button>
         )}
         {!theirsGone && (
           <button className="btn" onClick={() => act('theirs')}>
-            Keep {labels.theirs}’s version
+            Use the version from {brief(labels.theirs)}
           </button>
         )}
         {(oursGone || theirsGone) && (
@@ -110,7 +104,11 @@ function WholeFile({ info, labels, path, actions, onDone }) {
   );
 }
 
-export default function ConflictEditor({ root, path, hl, actions, onDone, version }) {
+/**
+ * Picks what to keep in a conflicted file. Its controls go in the file's header (`slot`),
+ * so there is one bar.
+ */
+export default function ConflictEditor({ root, path, hl, actions, onDone, version, slot, onHistory, onBlame }) {
   const [info, setInfo] = useState(null);
   const [error, setError] = useState(null);
   const [choices, setChoices] = useState({});
@@ -120,54 +118,74 @@ export default function ConflictEditor({ root, path, hl, actions, onDone, versio
   const [saving, setSaving] = useState(false);
   const bodyRef = useRef(null);
 
-  // A new file starts fresh; a refresh of the same file keeps your choices unless the file itself changed.
-  const workingRef = useRef(null);
+  // Opening a file brings back what was chosen in it before. A refresh keeps the choices too, unless the file itself changed.
+  const loaded = useRef(null);
   useEffect(() => {
     let alive = true;
-    setInfo(null);
-    setError(null);
-    setChoices({});
-    setCustoms({});
-    setManual(null);
-    workingRef.current = null;
     git
       .conflictFile(root, path)
       .then((d) => {
         if (!alive) return;
-        workingRef.current = d.working;
+        const same = loaded.current && JSON.stringify(d.working) === JSON.stringify(loaded.current.working);
+        loaded.current = d;
+        setError(null);
         setInfo(d);
+        if (same) return;
+        const kept = (typeof d.working === 'string' && recallWork(root, path, d.working)) || { choices: {}, customs: {}, manual: null };
+        setChoices(kept.choices);
+        setCustoms(kept.customs);
+        setManual(kept.manual);
       })
-      .catch((e) => alive && setError(e));
+      .catch((e) => alive && !loaded.current && setError(e));
     return () => {
       alive = false;
     };
-  }, [root, path]);
-  useEffect(() => {
-    if (workingRef.current == null) return undefined;
-    let alive = true;
-    git
-      .conflictFile(root, path)
-      .then((d) => {
-        if (!alive || JSON.stringify(d.working) === JSON.stringify(workingRef.current)) return;
-        workingRef.current = d.working;
-        setInfo(d);
-        setChoices({});
-        setCustoms({});
-        setManual(null);
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [version]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [root, path, version]);
 
   const parsed = useMemo(() => (info && typeof info.working === 'string' ? parseConflicts(info.working) : null), [info]);
   const conflictIdx = useMemo(() => (parsed ? parsed.parts.map((p, i) => (p.type === 'conflict' ? i : -1)).filter((i) => i >= 0) : []), [parsed]);
   const result = useMemo(() => (parsed ? buildResult(parsed, choices, customs) : null), [parsed, choices, customs]);
+  useEffect(() => {
+    if (parsed && conflictIdx.length) keepWork(root, path, { working: info.working, choices, customs, manual, total: conflictIdx.length });
+  }, [parsed, choices, customs, manual]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const asText = !!parsed && conflictIdx.length > 0 && info.ours != null && info.theirs != null && !info.ours.binary && !info.theirs.binary;
+
+  const more = async (e) => {
+    const id = await popupMenu(
+      [
+        { id: 'open', label: 'Open in your editor', icon: 'external' },
+        { id: 'history', label: 'File history', icon: 'clock' },
+        { id: 'blame', label: 'Blame: who changed each line', icon: 'user' },
+        { type: 'separator' },
+        ...(asText && manual == null ? [{ id: 'manual', label: 'Edit the whole file as text', icon: 'edit' }] : []),
+        { id: 'asis', label: 'Mark resolved as it is', icon: 'check' },
+      ],
+      e.currentTarget,
+    );
+    if (id === 'open') app.openFile(root, path);
+    if (id === 'history') onHistory?.(path);
+    if (id === 'blame') onBlame?.(path, null);
+    if (id === 'manual') setManual(result.text);
+    if (id === 'asis' && (await actions.resolve(path, null))) onDone();
+  };
+  const tools = (children = null, save = null) =>
+    slot &&
+    createPortal(
+      <>
+        {children}
+        <button className="icon-btn" onClick={more} title="More for this file" aria-label="More for this file">
+          <Icon name="more" size={15} />
+        </button>
+        {save}
+      </>,
+      slot,
+    );
 
   if (error) {
     return (
       <div className="center-message small">
+        {tools()}
         <Icon name="alert" size={22} />
         <p>{error.message}</p>
       </div>
@@ -180,38 +198,84 @@ export default function ConflictEditor({ root, path, hl, actions, onDone, versio
       </div>
     );
   }
-  const labels = info.labels || { ours: 'Current', theirs: 'Incoming' };
-  if (!parsed || info.ours == null || info.theirs == null || (info.ours && info.ours.binary) || (info.theirs && info.theirs.binary)) {
-    return <WholeFile info={info} labels={labels} path={path} actions={actions} onDone={onDone} />;
+  const labels = info.labels || { ours: 'one side', theirs: 'the other side' };
+  if (!asText && (!parsed || conflictIdx.length || info.ours == null || info.theirs == null || info.ours.binary || info.theirs.binary)) {
+    return (
+      <>
+        {tools()}
+        <WholeFile info={info} labels={labels} path={path} actions={actions} onDone={onDone} />
+      </>
+    );
   }
-  if (!conflictIdx.length) {
+  if (!asText) {
     return (
       <div className="ce-whole">
+        {tools()}
         <Icon name="check" size={22} />
         <p>No conflict markers are left in this file. If it looks right, mark it resolved.</p>
         <div className="row-gap">
-          <button className="btn" onClick={() => app.openFile(root, path)}>Open in editor</button>
-          <button className="btn primary" onClick={() => actions.resolve(path, null).then(onDone)}>Mark resolved</button>
+          <button className="btn" onClick={() => app.openFile(root, path)}>Open in your editor</button>
+          <button className="btn primary" onClick={() => actions.resolve(path, null).then((r) => r && onDone())}>Mark resolved</button>
         </div>
       </div>
     );
   }
 
+  const ways = wayLabels(labels);
   const done = conflictIdx.filter((i) => choices[i]).length;
-  const setAll = (choice) => setChoices(Object.fromEntries(conflictIdx.map((i) => [i, choice])));
   const finalText = manual != null ? manual : result.text;
-  const markersLeft = /^(<<<<<<<|>>>>>>>)( |$)/m.test(finalText);
-  const canSave = manual != null ? true : result.unresolved === 0;
+  const left = manual != null ? 0 : result.unresolved;
+
+  const useAll = async (e) => {
+    const id = await popupMenu(
+      [
+        { id: 'ours', label: `All from ${ways.ours}` },
+        { id: 'theirs', label: `All from ${ways.theirs}` },
+        { type: 'separator' },
+        { id: 'ours-theirs', label: ways['ours-theirs'] },
+        { id: 'theirs-ours', label: ways['theirs-ours'] },
+      ],
+      e.currentTarget,
+    );
+    if (id) setChoices(Object.fromEntries(conflictIdx.map((i) => [i, id])));
+  };
+
+  const keep = async (i, p, e) => {
+    const id = await popupMenu(
+      [
+        ...['ours', 'theirs', 'ours-theirs', 'theirs-ours', ...(p.base ? ['base'] : [])].map((c) => ({ id: c, label: ways[c], checked: choices[i] === c })),
+        { id: 'custom', label: 'Write it yourself', checked: choices[i] === 'custom' },
+        ...(choices[i] ? [{ type: 'separator' }, { id: 'none', label: 'Choose again', icon: 'undo' }] : []),
+      ],
+      e.currentTarget,
+    );
+    if (!id) return;
+    if (id === 'custom') {
+      if (customs[i] == null) setCustoms((x) => ({ ...x, [i]: (resolvedLines(p, choices[i] || 'ours-theirs', '') || []).join('\n') }));
+      setEditing(i);
+    }
+    setChoices((x) => ({ ...x, [i]: id === 'none' ? undefined : id }));
+  };
+
+  const backToChoices = async () => {
+    if (manual !== result.text) {
+      const ok = await ui.confirm({ title: 'Go back to the choices?', message: 'What you typed in the whole file goes away. The choices you made before it are still there.', confirmLabel: 'Go back', danger: true });
+      if (!ok) return;
+    }
+    setManual(null);
+  };
 
   const save = async () => {
-    if (markersLeft) {
-      const ok = await ui.confirm({ title: 'Conflict markers are still in the file', message: 'Save it anyway and mark it resolved?', confirmLabel: 'Save anyway', danger: true });
+    if (/^(<<<<<<<|>>>>>>>)( |$)/m.test(finalText)) {
+      const ok = await ui.confirm({ title: 'Conflict markers are still in the file', message: 'Lines like <<<<<<< are still in the text. Save it anyway and mark it resolved?', confirmLabel: 'Save anyway', danger: true });
       if (!ok) return;
     }
     setSaving(true);
     const r = await actions.run('Resolve', () => git.saveResolution(root, path, finalText, true), { success: `Resolved ${path.split('/').pop()}` });
     setSaving(false);
-    if (r) onDone();
+    if (!r) return;
+    forgetWork(root, path);
+    onDone();
   };
 
   const jump = (dir) => {
@@ -219,73 +283,62 @@ export default function ConflictEditor({ root, path, hl, actions, onDone, versio
     if (!cards.length) return;
     const top = bodyRef.current.getBoundingClientRect().top + 8;
     const pos = cards.findIndex((c) => c.getBoundingClientRect().top > top + (dir > 0 ? 4 : -4));
-    let target = dir > 0 ? (pos === -1 ? cards[0] : cards[pos]) : cards[Math.max(0, (pos === -1 ? cards.length : pos) - 2)];
-    target?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    const target = dir > 0 ? (pos === -1 ? cards[0] : cards[pos]) : cards[Math.max(0, (pos === -1 ? cards.length : pos) - 2)];
+    target?.scrollIntoView({ block: 'start', behavior: scrollBehavior() });
   };
 
   return (
     <div className="conflict-editor">
-      <div className="ce-bar">
-        <span className="legend ours" title={labels.oursHint}>
-          Current: <b>{labels.ours}</b>
-        </span>
-        <span className="legend theirs" title={labels.theirsHint}>
-          Incoming: <b>{labels.theirs}</b>
-        </span>
-        <span className="ce-count">
-          {done}/{conflictIdx.length} resolved
-        </span>
-        <span className="ph-spacer" />
-        <button className="icon-btn" title="Previous conflict" onClick={() => jump(-1)}>
-          <Icon name="chevronUp" size={13} />
-        </button>
-        <button className="icon-btn" title="Next conflict" onClick={() => jump(1)}>
-          <Icon name="chevronDown" size={13} />
-        </button>
-        <button className="btn btn-xs" onClick={() => setAll('ours')}>All current</button>
-        <button className="btn btn-xs" onClick={() => setAll('theirs')}>All incoming</button>
-        <button className="btn btn-xs" onClick={() => app.openFile(root, path)} title="Edit the file in your editor instead">
-          Open in editor
-        </button>
-      </div>
+      {tools(
+        manual == null ? (
+          <>
+            <span className="ce-count">
+              {done} of {conflictIdx.length} chosen
+            </span>
+            {conflictIdx.length > 1 && (
+              <span className="ce-jump">
+                <button className="icon-btn" title="Previous conflict" aria-label="Previous conflict" onClick={() => jump(-1)}>
+                  <Icon name="chevronUp" size={13} />
+                </button>
+                <button className="icon-btn" title="Next conflict" aria-label="Next conflict" onClick={() => jump(1)}>
+                  <Icon name="chevronDown" size={13} />
+                </button>
+              </span>
+            )}
+            <button className="btn btn-sm" onClick={useAll}>
+              Use all <Icon name="chevronDown" size={11} />
+            </button>
+          </>
+        ) : (
+          <button className="btn btn-sm" onClick={backToChoices}>
+            Back to the choices
+          </button>
+        ),
+        <button className="btn btn-sm primary" disabled={left > 0 || saving} onClick={save}>
+          {saving && <Spinner size={12} />}
+          {left > 0 ? `${plural(left, 'conflict')} left` : 'Save and mark resolved'}
+        </button>,
+      )}
       <div className="ce-body" ref={bodyRef}>
         {manual == null &&
           parsed.parts.map((p, i) => {
             if (p.type === 'text') return <Context key={i} lines={p.lines} hl={hl} edge={i === 0 ? 'start' : i === parsed.parts.length - 1 ? 'end' : null} />;
-            const n = conflictIdx.indexOf(i) + 1;
             const choice = choices[i];
-            const set = (c) => setChoices((x) => ({ ...x, [i]: x[i] === c ? undefined : c }));
+            const take = (side) => setChoices((x) => ({ ...x, [i]: side }));
             return (
               <div key={i} className={`ce-conflict${choice ? ' chosen' : ''}`}>
                 <div className="ce-conflict-head">
-                  <span className="ce-num">Conflict {n}</span>
-                  <div className="seg ce-seg">
-                    {CHOICES.map((c) => (
-                      <button key={c.id} className={choice === c.id ? 'on' : ''} title={c.title} onClick={() => set(c.id)}>
-                        {c.label}
-                      </button>
-                    ))}
-                    {p.base && (
-                      <button className={choice === 'base' ? 'on' : ''} title="Keep the original from before both changes" onClick={() => set('base')}>
-                        Original
-                      </button>
-                    )}
-                    <button
-                      className={choice === 'custom' ? 'on' : ''}
-                      title="Write this part yourself"
-                      onClick={() => {
-                        if (customs[i] == null) setCustoms((x) => ({ ...x, [i]: (resolvedLines(p, choice || 'ours-theirs', '') || []).join('\n') }));
-                        setChoices((x) => ({ ...x, [i]: 'custom' }));
-                        setEditing(i);
-                      }}
-                    >
-                      Edit
-                    </button>
-                  </div>
+                  <span className="ce-num">
+                    {choice && <Icon name="check" size={12} />} Conflict {conflictIdx.indexOf(i) + 1}
+                  </span>
+                  <button className="btn btn-xs ce-keep" onClick={(e) => keep(i, p, e)}>
+                    <span>{choice ? `Kept: ${ways[choice]}` : 'Keep'}</span> <Icon name="chevronDown" size={11} />
+                  </button>
                 </div>
                 {choice === 'custom' ? (
                   <textarea
                     className="ce-custom mono"
+                    aria-label={`Your own version of conflict ${conflictIdx.indexOf(i) + 1}`}
                     value={customs[i] || ''}
                     autoFocus={editing === i}
                     spellCheck={false}
@@ -293,45 +346,28 @@ export default function ConflictEditor({ root, path, hl, actions, onDone, versio
                     onChange={(e) => setCustoms((x) => ({ ...x, [i]: e.target.value }))}
                   />
                 ) : choice ? (
-                  <Lines lines={resolvedLines(p, choice, customs[i])} hl={hl} cls="result" empty="(nothing)" />
+                  <>
+                    <Lines lines={resolvedLines(p, choice, customs[i])} hl={hl} cls="result" empty="(nothing)" />
+                    {(choice === 'theirs' || choice === 'base') && <LeftOut lines={p.ours} from={labels.ours} hl={hl} />}
+                    {(choice === 'ours' || choice === 'base') && <LeftOut lines={p.theirs} from={labels.theirs} hl={hl} />}
+                  </>
                 ) : (
                   <div className="ce-sides">
-                    <button className="ce-side ours" onClick={() => set('ours')} title="Use this side">
-                      <span className="ce-side-label">{labels.ours}</span>
-                      <Lines lines={p.ours} hl={hl} cls="ours" empty="(deleted these lines)" />
-                    </button>
-                    <button className="ce-side theirs" onClick={() => set('theirs')} title="Use this side">
-                      <span className="ce-side-label">{labels.theirs}</span>
-                      <Lines lines={p.theirs} hl={hl} cls="theirs" empty="(deleted these lines)" />
-                    </button>
+                    {['ours', 'theirs'].map((side) => (
+                      <button key={side} className={`ce-side ${side}`} onClick={() => take(side)} title={`Keep this side: ${labels[side]}${labels[`${side}Hint`] ? `, ${labels[`${side}Hint`]}` : ''}`}>
+                        <span className="ce-side-label">
+                          <b>{labels[side]}</b>
+                          {labels[`${side}Hint`] && <span>{labels[`${side}Hint`]}</span>}
+                        </span>
+                        <Lines lines={p[side]} hl={hl} cls={side} empty="(deleted these lines)" />
+                      </button>
+                    ))}
                   </div>
                 )}
               </div>
             );
           })}
-        {manual != null && (
-          <textarea className="ce-manual mono" value={manual} spellCheck={false} onChange={(e) => setManual(e.target.value)} />
-        )}
-      </div>
-      <div className="ce-foot">
-        {manual == null ? (
-          <button className="link-btn" onClick={() => setManual(result.text)} title="Edit the whole merged file as text">
-            Edit the whole result…
-          </button>
-        ) : (
-          <button className="link-btn" onClick={() => setManual(null)}>
-            Back to conflict by conflict
-          </button>
-        )}
-        <span className="ph-spacer" />
-        {manual == null && result.unresolved > 0 && (
-          <span className="dim">
-            {result.unresolved} conflict{result.unresolved === 1 ? '' : 's'} left
-          </span>
-        )}
-        <button className="btn btn-sm primary" disabled={!canSave || saving} onClick={save}>
-          {saving ? <Spinner size={12} /> : <Icon name="check" size={13} />} Save and mark resolved
-        </button>
+        {manual != null && <textarea className="ce-manual mono" aria-label="The whole file" value={manual} spellCheck={false} onChange={(e) => setManual(e.target.value)} />}
       </div>
     </div>
   );

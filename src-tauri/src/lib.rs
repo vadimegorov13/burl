@@ -123,7 +123,7 @@ fn git_op(app: &AppHandle, st: &AppState, op: &str, a: Args) -> Res {
         "unstage" => ok(write::unstage(&a.root()?, &a.list(1))),
         "discard" => ok(write::discard(&a.root()?, a.v(1).as_array().map(|v| v.as_slice()).unwrap_or(&[]), Some(&backups))),
         "discardAll" => ok(write::discard_all(&a.root()?, Some(&backups))),
-        "restoreBackup" => ok(write::restore_backup(&a.root()?, &backups, &a.s(1)?)),
+        "restoreBackup" => ok(write::restore_backup(&a.root()?, &backups, &a.s(1)?, a.b(2))),
         "applyPatch" => {
             let o = a.v(2);
             ok(write::apply_patch(&a.root()?, &a.s(1)?, o["cached"].as_bool().unwrap_or(false), o["reverse"].as_bool().unwrap_or(false)))
@@ -150,6 +150,9 @@ fn git_op(app: &AppHandle, st: &AppState, op: &str, a: Args) -> Res {
         "fastForward" => ok(write::fast_forward(&a.root()?, &a.s(1)?, &a.s(2)?)),
         "moveBranch" => ok(write::move_branch(&a.root()?, &a.s(1)?, &a.s(2)?)),
         "relation" => ok(read::relation(&a.root()?, &a.s(1)?, &a.s(2)?)),
+        "pushLoss" => ok(read::push_loss(&a.root()?, &a.s(1)?, a.os(2).as_deref())),
+        "checkForcePush" => ok(write::check_force_push(&a.root()?, &a.s(1)?, a.os(2).as_deref(), pr)),
+        "onlyOn" => ok(read::only_on(&a.root()?, &a.s(1)?, a.os(2).as_deref())),
         "pushBranch" => ok(write::push_branch(&a.root()?, &a.s(1)?, &a.s(2)?, &a.s(3)?, a.v(4), pr)),
         "merge" => ok(write::merge(&a.root()?, &a.s(1)?, a.v(2))),
         "rebase" => ok(write::rebase(&a.root()?, &a.s(1)?, a.os(2).as_deref())),
@@ -162,10 +165,13 @@ fn git_op(app: &AppHandle, st: &AppState, op: &str, a: Args) -> Res {
         "rewriteHistory" => ok(write::rewrite_history(&a.root()?, a.v(1))),
         "setUpstream" => ok(write::set_upstream(&a.root()?, &a.s(1)?, a.os(2).as_deref())),
         "reset" => ok(write::reset(&a.root()?, &a.s(1)?, &a.os(2).unwrap_or_else(|| "mixed".into()))),
+        "resetPreview" => ok(write::reset_preview(&a.root()?)),
+        "resetHard" => ok(write::reset_hard(&a.root()?, &a.s(1)?, &a.list(2), &backups)),
+        "undoResetHard" => ok(write::undo_reset_hard(&a.root()?, &a.s(1)?, &backups, a.os(2).as_deref())),
         "abortOperation" => ok(write::abort_operation(&a.root()?)),
         "continueOperation" => ok(write::continue_operation(&a.root()?)),
         "skipRebaseCommit" => ok(write::skip_rebase_commit(&a.root()?)),
-        "resolveConflict" => ok(write::resolve_conflict(&a.root()?, &a.s(1)?, a.v(2).as_str())),
+        "resolveConflict" => ok(write::resolve_conflict(&a.root()?, &a.s(1)?, a.v(2).as_str(), a.b_or(3, false))),
         "saveResolution" => ok(write::save_resolution(&a.root()?, &a.s(1)?, &a.s(2)?, a.b_or(3, true))),
         "conflictFile" => ok(read::conflict_file(&a.root()?, &a.s(1)?)),
         "restoreFile" => ok(write::restore_file(&a.root()?, &a.s(1)?, &a.s(2)?, Some(&backups))),
@@ -416,6 +422,13 @@ fn app_op(app: &AppHandle, st: &AppState, op: &str, a: Args) -> Res {
         "accountDeviceStart" => st.accounts.device_start(&a.s(0)?, &a.os(1).unwrap_or_default()).map_err(err),
         "accountDevicePoll" => st.accounts.device_poll(&a.s(0)?).map_err(err),
         "radar" => Ok(st.accounts.radar()),
+        "accountRepos" => Ok(st.accounts.repos()),
+        // The folder something is in and its name, as this system writes paths; `sep` joins them again.
+        "pathParts" => {
+            let p = PathBuf::from(a.s(0)?);
+            let text = |x: Option<&std::ffi::OsStr>| x.map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+            Ok(json!({ "parent": text(p.parent().map(|x| x.as_os_str())), "name": text(p.file_name()), "sep": std::path::MAIN_SEPARATOR.to_string() }))
+        }
         "scanRepos" => {
             let id = a.s(0)?;
             let dir = a.s(1)?;
