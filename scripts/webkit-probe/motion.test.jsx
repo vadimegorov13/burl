@@ -10,6 +10,7 @@ import RepoView from '../../ui/src/components/RepoView.jsx';
 import UiHost from '../../ui/src/components/UiHost.jsx';
 import Palette from '../../ui/src/components/Palette.jsx';
 import { ui, closeMenu, dismissToast, subscribe } from '../../ui/src/ui.js';
+import { installTooltips } from '../../ui/src/tooltips.js';
 
 const lines = [];
 let ok = true;
@@ -139,6 +140,28 @@ async function run() {
   check('and grows from the button below it', Math.abs(pop.offsetLeft + ox - 975) < 1 && Math.abs(oy - pop.offsetHeight) < 1, `${ox} ${oy}`);
   closeMenu(null);
   await settle();
+
+  // ---- tooltips
+  installTooltips();
+  const over = (el) => el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+  const [b1, b2] = $$('.sb-extra .icon-btn');
+  const [said, saidNext] = [b1.title, b2.title];
+  over(b1);
+  check('a tooltip waits a moment, and the system’s own stays away', !$('.tip') && !b1.hasAttribute('title') && b1.getAttribute('aria-label') === said, b1.getAttribute('aria-label'));
+  await wait(520);
+  let tip = $('.tip');
+  const br = b1.getBoundingClientRect();
+  check('then it grows from its button, just below it', tip && said.startsWith(tip.firstChild.textContent) && names(tip).join() === 'menu-in' && tip.offsetTop - br.bottom > 3 && tip.offsetTop - br.bottom < 9, tip && `${tip.textContent} at ${tip.offsetLeft},${tip.offsetTop} by ${br.bottom}`);
+  over(b2);
+  tip = $('.tip');
+  check('the next button’s is there at once', $$('.tip').length === 1 && saidNext.startsWith(tip.firstChild.textContent) && !names(tip).length, tip && tip.textContent);
+  check('and the first button has its title back', b1.title === said && !b1.hasAttribute('aria-label'));
+  b2.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+  check('pressing puts it away', !$('.tip') && b2.title === saidNext);
+  over(document.body);
+  over($('.g-row'));
+  await wait(520);
+  check('a row keeps the system’s tooltip', !$('.tip'));
 
   // ---- dialogs
   const dim = $('.modal-dim');

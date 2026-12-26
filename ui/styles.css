@@ -354,6 +354,22 @@ textarea {
   transition-duration: 80ms;
 }
 
+/* The other things you press. `scale` rather than `transform`, which some of them already use to
+   sit where they do. Text links, headings that fold and lists don't: they'd wobble. */
+:is(.tb-pick, .tb-caret, .bar-btn, .command-center, .tab-new, .sha-chip, .panel-fold, .ms-action, .lp-repo-btn, .hm-newgroup, .hm-group-chip, .hm-group-more, .hm-group-add, .hm-star, .gh-continue, .commit-chip, .ce-side, .accent-swatch, .sl-footer-btn) {
+  transition: scale var(--t-base) var(--ease-out);
+}
+
+:is(.tb-pick, .tb-caret, .bar-btn, .command-center, .tab-new, .sha-chip, .panel-fold, .ms-action, .lp-repo-btn, .hm-newgroup, .hm-group-chip, .hm-group-more, .hm-group-add, .hm-star, .gh-continue, .commit-chip, .ce-side, .accent-swatch, .sl-footer-btn):active:not(:disabled) {
+  scale: 0.97;
+  transition-duration: 80ms;
+}
+
+/* a big tile moves as far at its edges with less */
+:is(.first-tile, .theme-card):active {
+  scale: 0.985;
+}
+
 .btn.primary {
   background: var(--accent);
   border-color: var(--accent);
@@ -2785,6 +2801,34 @@ td.empty {
     transform: scale(0.97);
     opacity: 0;
   }
+}
+
+/* A button's tooltip (tooltips.js). Only the first one arrives; the next ones are just there. */
+.tip {
+  position: fixed;
+  z-index: 400;
+  max-width: 300px;
+  padding: 5px 9px;
+  border: 1px solid var(--border-pop);
+  border-radius: 7px;
+  background: var(--bg-pop);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--shadow) 35%, transparent);
+  animation: menu-in var(--t-fast) var(--ease-out);
+}
+
+.tip.at-once {
+  animation: none;
+}
+
+.tip-keys {
+  margin-left: 8px;
+  color: var(--text-dim);
 }
 
 /* moving along a menu opens these one after another, so they don't animate */
@@ -9070,6 +9114,7 @@ body.drag-active * {
   .modal,
   .prefs,
   .popover,
+  .tip,
   .toast,
   .toast.settled > .icon,
   .op-banner.arrives {
@@ -9091,6 +9136,38 @@ body.drag-active * {
   .theme-card:hover {
     transform: none;
   }
+
+  button:active {
+    scale: none !important;
+  }
+}
+
+/* ---------------------------------------------------------------- small things that add up */
+
+/* Counts that change while you look keep their width, so nothing beside them shifts. */
+:is(.tb-badge, .sb-count, .sb-ab, .fs-count, .rs-chip, .hm-summary, .hm-coll-count, .summary-count, .lp-num, .statusbar, .g-date, .cl-note, .md-label) {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Headings break into even lines, and a paragraph doesn't end on one word. */
+:is(.modal-title, .hm-title h1, .first h1, .hm-empty h2, .center-message h2) {
+  text-wrap: balance;
+}
+
+:is(.modal-message, .first p, .hm-empty p, .center-message p, .op-text, .field-why) {
+  text-wrap: pretty;
+}
+
+/* A picture as light or as dark as what it's on still has an edge. */
+:is(.avatar.photo, .acct-avatar, .bar-avatar, .hm-coll-avatar, .lp-avatar) {
+  outline: 1px solid color-mix(in srgb, var(--overlay) 12%, transparent);
+  outline-offset: -1px;
+}
+
+/* A side bar can hold thousands of branches: the ones out of view aren't laid out. */
+.sb-item {
+  content-visibility: auto;
+  contain-intrinsic-height: 26px;
 }
 
 /* ---------------------------------------------------------------- readable text (docs/DESIGN.md, Colour) */

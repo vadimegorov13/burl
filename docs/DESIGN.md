@@ -71,6 +71,8 @@ Motion says what just happened or where something came from. It's quick, quiet, 
 - **Menus grow from the button that opened them** (`Dropdown.jsx` sets the origin). **Dialogs share one dimming**, so it stays put when one follows another.
 - **Messages** rise from the bottom of the main card, where they never cover the commit button, fade out where they are, and the rest slide to close the gap. "Pull…" turns into "Pulled" in place (`Toasts.jsx`).
 - **Commits that just arrived** (a pull, a fetch, your own commit) are tinted in their lane's colour for a moment. Older history loading in and branches being shown or hidden aren't news and aren't tinted (`lib/newCommits.js`).
+- **Everything you press gives a little**: buttons and chips to 97%, big tiles to 98.5%, at once on the way down and in `--t-base` on the way back. Text links, folding headings and list rows don't.
+- **Tooltips** (`tooltips.js`): a button's `title` shows after 450ms, growing from the button, with its shortcut dimmer beside it. Move on to the next button and its tooltip is there at once, without the animation. A press, a key or a scroll puts it away. Rows keep the system's tooltip. Components just write `title`.
 - **Banners** above the graph slide in when they come up while you're looking, not when you open a repository that already has one.
 - **Arrows of folding sections turn** (`FoldArrow`); the list itself opens at once.
 - **Reduce motion**: when the system asks for less movement, everything that slides or grows only fades, and scrolling jumps. Anything new that moves goes in that block at the end of `styles.css`; JavaScript asks `lib/motion.js`.
